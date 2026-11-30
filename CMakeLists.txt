@@ -27,25 +27,72 @@ FetchContent_Declare(qpuforge
   SOURCE_SUBDIR  _header_only_no_cmake)
 FetchContent_MakeAvailable(atomforge qpuforge)
 
+# --- Pin and version checks (QE-1) ------------------------------------------------------------
+# The fetched checkout must be at the pinned commit. Skipped with a warning when the sources carry no git metadata
+# (e.g. a FETCHCONTENT_SOURCE_DIR_<NAME> override pointing at an export).
+find_package(Git QUIET)
+foreach(dep atomforge qpuforge)
+  string(TOUPPER ${dep} DEP)
+  set(_pin ${QUANTUMN_EMULATOR_${DEP}_COMMIT})
+  if(GIT_FOUND AND EXISTS ${${dep}_SOURCE_DIR}/.git)
+    execute_process(COMMAND ${GIT_EXECUTABLE} rev-parse HEAD WORKING_DIRECTORY ${${dep}_SOURCE_DIR}
+                    OUTPUT_VARIABLE _head OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc ERROR_QUIET)
+    if(NOT _rc EQUAL 0 OR NOT _head STREQUAL _pin)
+      message(FATAL_ERROR "${dep}: fetched checkout is at '${_head}', but the pin is ${_pin}")
+    endif()
+  else()
+    message(WARNING "${dep}: no git metadata in ${${dep}_SOURCE_DIR}; cannot check the pin ${_pin}")
+  endif()
+  # The libraries carry their version only in project(... VERSION ...); read it from there.
+  file(STRINGS ${${dep}_SOURCE_DIR}/CMakeLists.txt _proj REGEX "^project\\(${dep} VERSION [0-9]+\\.[0-9]+\\.[0-9]+")
+  string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" QUANTUMN_EMULATOR_${DEP}_VERSION "${_proj}")
+  if(NOT QUANTUMN_EMULATOR_${DEP}_VERSION)
+    message(FATAL_ERROR "${dep}: could not read project(${dep} VERSION x.y.z) from its CMakeLists.txt")
+  endif()
+endforeach()
+# Headers only: none of the libraries' own targets may exist in this build.
+foreach(t atomforge atomforge_cli test_atomforge qpuforge qpuforge_cli test_qpuforge)
+  if(TARGET ${t})
+    message(FATAL_ERROR "target '${t}' exists: atomforge/qpuforge must be used as headers only (SOURCE_SUBDIR)")
+  endif()
+endforeach()
+
 add_library(qe_atomforge INTERFACE)
 target_include_directories(qe_atomforge SYSTEM INTERFACE ${atomforge_SOURCE_DIR}/include)
 target_compile_definitions(qe_atomforge INTERFACE ATOMFORGE_GIT_COMMIT="${QUANTUMN_EMULATOR_ATOMFORGE_COMMIT}")
 
 add_library(qe_qpuforge INTERFACE)
 target_include_directories(qe_qpuforge SYSTEM INTERFACE ${qpuforge_SOURCE_DIR}/include)
+# qpuforge parallelises trajectories with OpenMP (its own CMake links it when found). Results do not depend on the
+# thread count: each trajectory is seeded from (seed, index).
+option(QUANTUMN_EMULATOR_OPENMP "Link OpenMP for qpuforge's parallel loops when available" ON)
+if(QUANTUMN_EMULATOR_OPENMP)
+  find_package(OpenMP)
+endif()
+if(QUANTUMN_EMULATOR_OPENMP AND OpenMP_CXX_FOUND)
+  target_link_libraries(qe_qpuforge INTERFACE OpenMP::OpenMP_CXX)
+endif()
 
 # --- quantumn_emulator (header-only) ----------------------------------------------------------
 add_library(quantumn_emulator INTERFACE)
 add_library(quantumn_emulator::quantumn_emulator ALIAS quantumn_emulator)
 target_include_directories(quantumn_emulator INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(quantumn_emulator INTERFACE qe_atomforge qe_qpuforge)
-target_compile_definitions(quantumn_emulator INTERFACE QUANTUMN_EMULATOR_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(quantumn_emulator INTERFACE
+  QUANTUMN_EMULATOR_VERSION="${PROJECT_VERSION}"
+  QUANTUMN_EMULATOR_ATOMFORGE_COMMIT="${QUANTUMN_EMULATOR_ATOMFORGE_COMMIT}"
+  QUANTUMN_EMULATOR_QPUFORGE_COMMIT="${QUANTUMN_EMULATOR_QPUFORGE_COMMIT}"
+  QUANTUMN_EMULATOR_ATOMFORGE_VERSION="${QUANTUMN_EMULATOR_ATOMFORGE_VERSION}"
+  QUANTUMN_EMULATOR_QPUFORGE_VERSION="${QUANTUMN_EMULATOR_QPUFORGE_VERSION}")
 
 if(MSVC)
   set(QUANTUMN_EMULATOR_COMPILE_OPTIONS /W4 /permissive- /EHsc)
 else()
   # -ffp-contract=off matches qpuforge: results must not depend on FMA contraction.
-  set(QUANTUMN_EMULATOR_COMPILE_OPTIONS -Wall -Wextra -O2 -ffp-contract=off -Wno-unknown-pragmas)
+  set(QUANTUMN_EMULATOR_COMPILE_OPTIONS -Wall -Wextra -O2 -ffp-contract=off)
+  if(NOT (QUANTUMN_EMULATOR_OPENMP AND OpenMP_CXX_FOUND))
+    list(APPEND QUANTUMN_EMULATOR_COMPILE_OPTIONS -Wno-unknown-pragmas)   # serial build: '#pragma omp' is ignored
+  endif()
 endif()
 
 enable_testing()
@@ -55,4 +102,13 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   target_compile_options(test_quantumn_emulator PRIVATE ${QUANTUMN_EMULATOR_COMPILE_OPTIONS})
   add_test(NAME smoke COMMAND test_quantumn_emulator)
   set_tests_properties(smoke PROPERTIES LABELS "unit;smoke" TIMEOUT 120)
+  # The expected pins reach the test by a separate route (a definition on the test only), so a header or interface
+  # definition that drifts from CMakeLists.txt fails here.
+  add_executable(test_pins tests/test_pins.cpp)
+  target_link_libraries(test_pins PRIVATE quantumn_emulator)
+  target_compile_options(test_pins PRIVATE ${QUANTUMN_EMULATOR_COMPILE_OPTIONS})
+  target_compile_definitions(test_pins PRIVATE
+    EXPECT_ATOMFORGE_COMMIT="${QUANTUMN_EMULATOR_ATOMFORGE_COMMIT}" EXPECT_QPUFORGE_COMMIT="${QUANTUMN_EMULATOR_QPUFORGE_COMMIT}")
+  add_test(NAME pins COMMAND test_pins)
+  set_tests_properties(pins PROPERTIES LABELS "unit" TIMEOUT 60)
 endif()
