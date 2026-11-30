@@ -30,6 +30,18 @@ inline const char* version() {
 #endif
 }
 
+// The atomforge / qpuforge commits and versions this build was configured with (CMakeLists.txt pins).
+struct DependencyPins { const char *atomforge_commit, *atomforge_version, *qpuforge_commit, *qpuforge_version; };
+inline DependencyPins dependency_pins() {
+#if defined(QUANTUMN_EMULATOR_ATOMFORGE_COMMIT) && defined(QUANTUMN_EMULATOR_QPUFORGE_COMMIT) && \
+    defined(QUANTUMN_EMULATOR_ATOMFORGE_VERSION) && defined(QUANTUMN_EMULATOR_QPUFORGE_VERSION)
+    return {QUANTUMN_EMULATOR_ATOMFORGE_COMMIT, QUANTUMN_EMULATOR_ATOMFORGE_VERSION, QUANTUMN_EMULATOR_QPUFORGE_COMMIT,
+            QUANTUMN_EMULATOR_QPUFORGE_VERSION};
+#else
+    return {"unknown", "unknown", "unknown", "unknown"};
+#endif
+}
+
 // What to emulate. Kept deliberately small for v0.1.
 struct ChipSpec {
     std::string name{"chip"};
