@@ -1,0 +1,37 @@
+# Out-of-source and in-source CMake build trees
+build/
+build-*/
+cmake-build-*/
+out/
+_deps/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+CMakeUserPresets.json
+Testing/
+Makefile
+compile_commands.json
+
+# Compiled objects and binaries
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+a.out
+
+# Visual Studio / editors / OS
+.vs/
+*.user
+.cache/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

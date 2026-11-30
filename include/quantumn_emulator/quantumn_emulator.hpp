@@ -1,0 +1,3 @@
+// quantumn_emulator — single include
+#pragma once
+#include "emulator.hpp"

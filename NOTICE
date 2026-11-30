@@ -1,0 +1,17 @@
+quantumn_emulator
+Copyright (c) 2026 Secured Cyber Solutions Ltd. All rights reserved.
+
+This repository is proprietary software of Secured Cyber Solutions Ltd, licensed under the
+Secured Cyber Solutions Proprietary Software Licence v1.0 (see LICENSE).
+SPDX-License-Identifier: LicenseRef-SCS-Proprietary-1.0
+
+Dependencies
+------------
+  * atomforge and qpuforge (Secured Cyber Solutions Ltd, same licence) are
+    fetched by CMake at the pinned commits named in CMakeLists.txt. They are
+    not copied into this repository. Third-party components they contain are
+    listed in their own NOTICE files.
+
+Third-party components
+----------------------
+No third-party source code is included in this repository.
