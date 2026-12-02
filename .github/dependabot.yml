@@ -1,3 +1,10 @@
+# Dependency updates for quantumn_emulator.
+# github-actions covers the workflows.
+# There is no pip, cargo, npm, vcpkg, or conan manifest, so no second
+# package ecosystem is declared: Dependabot errors when the manifest is
+# missing, and it has no CMake FetchContent ecosystem. atomforge and
+# qpuforge stay pinned to commits in CMakeLists.txt and are scanned by
+# .github/workflows/dependency-audit.yml.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -5,3 +12,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      # Minor and patch updates share one PR. Major bumps stay ungrouped so
+      # each one is reviewed on its own.
+      github-actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
