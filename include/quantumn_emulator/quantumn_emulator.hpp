@@ -5,3 +5,4 @@
 #include "device.hpp"
 #include "emulate.hpp"
 #include "schedules.hpp"
+#include "rb.hpp"

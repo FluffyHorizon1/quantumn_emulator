@@ -1,0 +1,214 @@
+// QE-7: single-qubit Clifford randomized benchmarking.
+#include <quantumn_emulator/quantumn_emulator.hpp>
+#include <quantumn_emulator/device.hpp>
+#include <quantumn_emulator/emulate.hpp>
+#include <quantumn_emulator/rb.hpp>
+
+#include "qe_test.hpp"
+
+using namespace quantumn_emulator;
+
+namespace {
+
+const qpuforge::ChipDesign& line3() {
+    static const qpuforge::ChipDesign D = [] {
+        qpuforge::GenSpec s;
+        s.topology = "line";
+        s.rows = 1;
+        s.cols = 3;
+        return qpuforge::generate(s);
+    }();
+    return D;
+}
+
+Emulator emulator(const qpuforge::ChipDesign& D, const std::vector<std::string>& off) {
+    Chip chip = Chip::from_design(D);
+    DeviceModel dev = DeviceModel::build(chip);
+    NoiseSpec n = NoiseSpec::from(chip, dev);
+    for (const auto& s : off) n.off(s);
+    return Emulator(std::move(chip), std::move(dev), std::move(n));
+}
+
+// Every source except the single-qubit control error.
+const std::vector<std::string> kAllButControl = {"T1", "Tphi", "thermal", "zz", "exchange", "readout", "reset", "leakage"};
+
+// ----------------------------------------------------------------------------------- the Clifford table
+void test_table() {
+    const auto& t = clifford_1q_table();
+    CHECK(t.size() == 24);
+    double min_dist = 1e9;
+    for (std::size_t i = 0; i < t.size(); ++i)
+        for (std::size_t j = i + 1; j < t.size(); ++j) min_dist = std::min(min_dist, qpuforge::phase_distance(t[i], t[j]));
+    CHECKF(min_dist > 1e-6, "two table entries are equal up to phase (min distance %.3g)", min_dist);
+    // Closed under multiplication up to phase, to 1e-12.
+    double worst = 0;
+    for (const auto& a : t)
+        for (const auto& b : t) {
+            double best = 1e9;
+            for (const auto& c : t) best = std::min(best, qpuforge::phase_distance(a * b, c));
+            worst = std::max(worst, best);
+        }
+    CHECKF(worst < 1e-12, "closure: a product is %.3g from the table", worst);
+    // Unitary, and the familiar generators are in it.
+    for (const auto& u : t) CHECK(qpuforge::phase_distance(qpuforge::dagger(u) * u, qpuforge::gates::I()) < 1e-12);
+    for (const auto& g : {qpuforge::gates::I(), qpuforge::gates::X(), qpuforge::gates::Y(), qpuforge::gates::Z(), qpuforge::gates::H(),
+                          qpuforge::gates::S(), qpuforge::gates::Sdg(), qpuforge::gates::SX(), qpuforge::gates::SXdg()})
+        CHECK(clifford_1q_index(g) >= 0);
+    CHECK(clifford_1q_index(qpuforge::gates::T()) < 0);   // not a Clifford
+    // Composition and inverse tables agree with the matrices.
+    for (int a = 0; a < 24; ++a) {
+        CHECK(clifford_1q_compose(a, clifford_1q_inverse(a)) == clifford_1q_index(qpuforge::gates::I()));
+        for (int b = 0; b < 24; ++b)
+            CHECK(qpuforge::phase_distance(t[std::size_t(clifford_1q_compose(a, b))], t[std::size_t(a)] * t[std::size_t(b)]) < 1e-12);
+    }
+    // A random sequence with its inverse multiplies to the identity.
+    std::mt19937_64 rng(5);
+    for (int m : {1, 2, 17}) {
+        const auto seq = random_clifford_sequence(m, rng);
+        CHECK(int(seq.size()) == m + 1);
+        qpuforge::M2 U = qpuforge::gates::I();
+        for (int c : seq) U = t[std::size_t(c)] * U;
+        CHECK(qpuforge::phase_distance(U, qpuforge::gates::I()) < 1e-12);
+    }
+}
+
+// ----------------------------------------------------------------------------------- noiseless
+void test_noiseless() {
+    const Emulator emu = emulator(line3(), {"all"});
+    const std::vector<int> lengths = {1, 4, 16, 64, 400};
+    const RBResult d = single_qubit_rb(emu, 1, lengths, 6, 11);   // density: exact, up to rounding
+    for (std::size_t i = 0; i < lengths.size(); ++i)
+        CHECKF(std::abs(d.survival[i] - 1) < 1e-12, "noiseless density survival at m=%d: %.17g", lengths[i], d.survival[i]);
+    CHECK(d.epc == 0 && d.epc_sem == 0);
+    RBOptions traj;
+    traj.backend = Backend::Trajectories;
+    traj.trajectories = 5;
+    traj.shots_per_traj = 20;
+    const RBResult t = single_qubit_rb(emu, 1, lengths, 6, 11, traj);   // sampled: every shot reads 0
+    for (std::size_t i = 0; i < lengths.size(); ++i)
+        CHECKF(t.survival[i] == 1.0, "noiseless trajectory survival at m=%d: %.17g", lengths[i], t.survival[i]);
+    CHECK(t.epc == 0);
+}
+
+// ----------------------------------------------------------------------------------- readout error only
+// With readout assignment error as the only noise, every sequence ends in |0> and is read as 0 with probability
+// 1 - P(read 1 | 0): the survival is that number at every length, and there is no decay to fit.
+void test_readout_only() {
+    const Emulator emu = emulator(line3(), {"T1", "Tphi", "thermal", "zz", "exchange", "control", "reset", "leakage"});
+    const double ro01 = emu.noise().model.ro01[1];
+    CHECK(ro01 > 0);
+    const RBResult r = single_qubit_rb(emu, 1, {1, 8, 64}, 4, 3);
+    for (std::size_t i = 0; i < r.survival.size(); ++i)
+        CHECKF(std::abs(r.survival[i] - (1 - ro01)) < 1e-12, "readout only: survival %.15f vs 1 - ro01 = %.15f", r.survival[i], 1 - ro01);
+    CHECK(r.epc == 0);
+}
+
+// ----------------------------------------------------------------------------------- control error only: analytic EPC
+// Derivation (from qpuforge::execute): every SX or X pulse is followed by a Pauli channel that applies X, Y or Z with
+// total probability p_pulse = 1.5 * err_1q_ctrl; virtual RZ has no error. That channel is depolarizing with Bloch
+// shrink factor lambda = 1 - 4 p_pulse / 3 and commutes with every Clifford, so a sequence's survival is
+// (1 + lambda^N) / 2 for N physical pulses. For m >= 2 the sequence's Cliffords are independent and uniform, so the
+// mean survival is A p^m + B with p = E_C[lambda^n(C)], the average over the 24 Cliffords of the decomposition's pulse
+// count n(C). EPC = (1 - p) / 2. Since n(C) is 0 or 1, this is exactly (2/3) * p_pulse * n_mean = err_1q_ctrl * n_mean:
+// "1.5 err per pulse times the mean number of physical pulses per Clifford", converted from a Pauli probability to an
+// error per Clifford.
+void test_control_only() {
+    qpuforge::ChipDesign D = line3();
+    D.err_1q_control = 2e-3;   // exaggerated so that short sequences resolve the decay (test chip, not a chip value)
+    const Emulator emu = emulator(D, kAllButControl);
+    const double err = emu.noise().model.err_1q_ctrl, p_pulse = 1.5 * err, lambda = 1 - 4 * p_pulse / 3;
+    double n_mean = 0, p_expect = 0;
+    int counts[3] = {0, 0, 0};
+    for (int c = 0; c < 24; ++c) {
+        const int n = clifford_1q_pulses(c);
+        CHECK(n >= 0 && n <= 2);
+        ++counts[n];
+        n_mean += n / 24.0;
+        p_expect += std::pow(lambda, n) / 24.0;
+    }
+    std::printf("pulses per Clifford: %d x 0, %d x 1, %d x 2 (mean %.4f)\n", counts[0], counts[1], counts[2], n_mean);
+    CHECK(counts[0] == 4 && counts[1] == 20 && counts[2] == 0);   // Z-type: virtual only; the rest one SX or X pulse
+    const double epc_expect = (1 - p_expect) / 2;
+    CHECK(qe_test::rel_close(epc_expect, (2.0 / 3.0) * p_pulse * n_mean, 1e-12));
+    const RBResult r = single_qubit_rb(emu, 1, {2, 10, 25, 50, 100, 200, 400}, 30, 2026);
+    CHECK(qe_test::rel_close(r.mean_pulses_per_clifford, n_mean, 1e-12));
+    const double dev = std::abs(r.epc - epc_expect);
+    std::printf("control-only RB: EPC %.6e +- %.2e, analytic %.6e (%.2f sigma, %.2f %%); A %.4f B %.4f\n", r.epc, r.epc_sem, epc_expect,
+                dev / r.epc_sem, 100 * dev / epc_expect, r.A, r.B);
+    CHECKF(r.epc_sem > 0, "EPC standard error is zero");
+    CHECKF(dev <= 3 * r.epc_sem, "EPC %.6e is %.2f sigma from the analytic %.6e", r.epc, dev / r.epc_sem, epc_expect);
+    CHECKF(dev <= 0.10 * epc_expect, "EPC %.6e is %.1f %% from the analytic %.6e", r.epc, 100 * dev / epc_expect, epc_expect);
+    // The survival decays from about 1 towards 1/2 (depolarizing, no SPAM error).
+    CHECK(r.survival.front() > 0.99 && r.survival.back() < r.survival.front());
+    CHECK(std::abs(r.B - 0.5) < 0.05);
+}
+
+// ----------------------------------------------------------------------------------- the EPC standard error is calibrated
+// "Within 3 sigma" is only a check if sigma is right: over independent seeds, (EPC - analytic) / SEM must scatter with
+// unit spread. For 16 seeds the RMS of a calibrated z lies in [0.5, 1.6] with probability 0.999; [0.5, 2] catches a SEM
+// that is 2.5 times too small or 2 times too large. The seeds are fixed, so the outcome is deterministic.
+void test_sem_calibration() {
+    qpuforge::ChipDesign D = line3();
+    D.err_1q_control = 2e-3;
+    const Emulator emu = emulator(D, kAllButControl);
+    const double lambda = 1 - 4 * (1.5 * emu.noise().model.err_1q_ctrl) / 3;
+    double p_expect = 0;
+    for (int c = 0; c < 24; ++c) p_expect += std::pow(lambda, clifford_1q_pulses(c)) / 24.0;
+    const double epc_expect = (1 - p_expect) / 2;
+    const int K = 16;
+    double z2 = 0, zsum = 0;
+    for (int k = 0; k < K; ++k) {
+        const RBResult r = single_qubit_rb(emu, 1, {2, 10, 25, 50, 100, 200, 400}, 12, 9000 + unsigned(k));
+        const double z = (r.epc - epc_expect) / r.epc_sem;
+        z2 += z * z;
+        zsum += z;
+    }
+    const double rms = std::sqrt(z2 / K), mean = zsum / K;
+    std::printf("EPC standard error calibration over %d seeds: RMS z %.3f, mean z %.3f\n", K, rms, mean);
+    CHECKF(rms >= 0.5 && rms <= 2.0, "RMS of (EPC - analytic) / SEM is %.3f, outside [0.5, 2]", rms);
+    CHECKF(std::abs(mean) < 3.0 / std::sqrt(double(K)), "mean z %.3f: the EPC estimate is biased", mean);
+}
+
+// ----------------------------------------------------------------------------------- full noise: documented sanity band
+void test_full_noise() {
+    const Emulator emu = emulator(line3(), {});
+    const double err_1q = emu.device().report().q[1].err_1q;
+    const RBResult r = single_qubit_rb(emu, 1, {2, 50, 200, 500, 1000, 2000}, 20, 7);
+    const double ratio = r.epc / err_1q;
+    std::printf("full-noise RB on Q1: EPC %.4e +- %.1e, QubitReport::err_1q %.4e, ratio %.3f\n", r.epc, r.epc_sem, err_1q, ratio);
+    // A documented sanity band, not a validation: EPC within [0.5, 2] x qpuforge's per-gate err_1q.
+    CHECKF(ratio >= 0.5 && ratio <= 2.0, "EPC / err_1q = %.3f is outside [0.5, 2]", ratio);
+    CHECK(r.survival.size() == 6 && r.survival_sem.size() == 6);
+}
+
+// ----------------------------------------------------------------------------------- fit and guards
+void test_fit_and_guards() {
+    // Exact data are recovered.
+    std::vector<double> x, y;
+    for (int m : {1, 5, 20, 60, 150, 300})
+        for (int k = 0; k < 3; ++k) { x.push_back(m); y.push_back(0.47 * std::pow(0.9931, m) + 0.51); }
+    const RBFit f = fit_rb_decay(x, y);
+    CHECKF(std::abs(f.p - 0.9931) < 1e-9 && std::abs(f.A - 0.47) < 1e-7 && std::abs(f.B - 0.51) < 1e-7, "fit p %.12f A %.9f B %.9f",
+           f.p, f.A, f.B);
+    CHECK(qe_test::throws([] { (void)fit_rb_decay({1, 2}, {1, 1}); }));
+    const Emulator emu = emulator(line3(), {"all"});
+    CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 3, {1, 2}, 2, 1); }));   // no such qubit
+    CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 0, {0, 2}, 2, 1); }));   // length 0
+    // The schedule: one moment per physical pulse, t_1q each; RZ is virtual.
+    const Schedule S = clifford_sequence_schedule({clifford_1q_index(qpuforge::gates::H()), clifford_1q_index(qpuforge::gates::S())}, 2, 3, 25);
+    CHECK(S.prog.n_pulses == 1 && S.prog.duration_ns == 25 && S.prog.active == std::vector<int>{2});
+    CHECK(S.prog.measures.size() == 1 && S.prog.measures[0].first == 2);
+}
+
+} // namespace
+
+int main() {
+    test_table();
+    test_fit_and_guards();
+    test_noiseless();
+    test_readout_only();
+    test_control_only();
+    test_sem_calibration();
+    test_full_noise();
+    return qe_test::finish("rb");
+}

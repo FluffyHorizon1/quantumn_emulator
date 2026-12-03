@@ -162,4 +162,8 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   # QE-6: idle schedules and analytic T1 / T2 / thermal checks
   qe_add_test_exe(test_idle)
   qe_add_ctest(idle test_idle)
+
+  # QE-7: single-qubit Clifford randomized benchmarking
+  qe_add_test_exe(test_rb)
+  qe_add_ctest(rb test_rb)
 endif()
