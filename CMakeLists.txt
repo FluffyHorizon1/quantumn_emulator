@@ -154,4 +154,8 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   # QE-5: Emulator and NoiseSpec over qpuforge (trajectory and density-matrix backends)
   qe_add_test_exe(test_emulate)
   qe_add_ctest(emulate test_emulate)
+
+  # QE-6: idle schedules and analytic T1 / T2 / thermal checks
+  qe_add_test_exe(test_idle)
+  qe_add_ctest(idle test_idle)
 endif()
