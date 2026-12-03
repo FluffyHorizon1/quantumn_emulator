@@ -300,6 +300,28 @@ void test_malformed_sidecars() {
     CHECK(qe_test::throws([&] { (void)Chip::from_design(D, &anon); }, &msg));
     CHECKF(qe_test::contains(msg, "produced_by.tool"), "message '%s'", msg.c_str());
 
+    // A quantity tagged placeholder by its provenance or by its status is never applied, even when the in-memory
+    // placeholder flag (which only qpuforge's file reader sets) is left false: with a number it is refused, as the
+    // file reader refuses it; with null it is skipped as a placeholder.
+    qpuforge::MaterialsSidecar tagged;
+    tagged.schema = "forge.materials.v0";
+    tagged.produced_by.tool = "test";
+    qpuforge::MaterialsQuantity t;
+    t.name = "Q_dielectric"; t.unit = "dimensionless"; t.value = 2e6; t.provenance = "placeholder";   // flag left false
+    tagged.quantities = {t};
+    CHECK(!tagged.quantities[0].placeholder);
+    CHECK(qe_test::throws([&] { (void)Chip::from_design(D, &tagged); }, &msg));
+    CHECKF(qe_test::contains(msg, "a placeholder must have value null"), "provenance placeholder: message '%s'", msg.c_str());
+    tagged.quantities[0].provenance = "assumed";
+    tagged.quantities[0].status = "placeholder";
+    CHECK(qe_test::throws([&] { (void)Chip::from_design(D, &tagged); }, &msg));
+    CHECKF(qe_test::contains(msg, "a placeholder must have value null"), "status placeholder: message '%s'", msg.c_str());
+    tagged.quantities[0].value.reset();
+    const Chip skipped = Chip::from_design(D, &tagged);
+    CHECK(skipped.materials.applied() == 0 && same_design(skipped.design, D));
+    CHECK(qe_test::contains(skipped.materials.lines[0].note, "placeholder"));
+    CHECK(skipped.sidecar && skipped.sidecar->quantities[0].placeholder);
+
     // Policy and file guards.
     MaterialsPolicy req;
     req.require_sidecar = true;
@@ -369,20 +391,38 @@ void test_no_sidecar_and_sources() {
     CHECK(d.chip_sha256 == qpuforge::materials_detail::sha256_hex(os.str()));
     CHECK(d.chip_sha256 != qpuforge::materials_detail::sha256_hex(text_of(d.design) + "\n"));
 
-    // A chip file written by `qpuforge materials apply` names its sidecar: that block is carried along.
+    // A chip file written by `qpuforge materials apply` names its sidecar: that block is carried along, with the
+    // sidecar paths (given here as absolute paths, also in the nested "previous" block of a second apply) reduced to
+    // base names.
     const std::string applied = qe_test::tmp_path("chip_applied.json");
     (void)qpuforge::materials_apply_file(chip_path, qe_test::data_path(kAssumed), applied);
     const Chip e = Chip::from_files(applied);
     const Json pe = e.provenance_json();
     CHECK(pe["chip_file_materials_source"].is_obj());
     CHECK(pe["chip_file_materials_source"]["sidecar_sha256"].str() == kAssumedSha);
+    CHECK(pe["chip_file_materials_source"]["sidecar"].str() == kAssumed);
     CHECK(qe_test::contains(pe["materials_in_use"]["Q_dielectric"]["source"].str(), "materials_source"));
     CHECK(e.design.Q_dielectric == 1e6);
+    const std::string applied2 = qe_test::tmp_path("chip_applied_twice.json");
+    (void)qpuforge::materials_apply_file(applied, qe_test::data_path(kLossTangent), applied2);
+    CHECK(qe_test::contains(qe_test::slurp(applied2), QE_TEST_DATA_DIR));   // qpuforge writes the paths as given
+    const Json pe2 = Chip::from_files(applied2).provenance_json();
+    CHECK(pe2["chip_file_materials_source"]["sidecar"].str() == kLossTangent);
+    CHECK(pe2["chip_file_materials_source"]["previous"]["sidecar"].str() == kAssumed);
+    for (const Json* pj : {&pe, &pe2}) {
+        std::ostringstream text;
+        pj->dump(text);
+        CHECKF(!qe_test::contains(text.str(), QE_TEST_DATA_DIR) && !qe_test::contains(text.str(), QE_TEST_TMPDIR),
+               "a directory appears in the provenance block");
+    }
 
-    // An in-memory design hashes the file qpuforge::save_design would write for it: the same hash as that file.
+    // An in-memory design hashes the file qpuforge::save_design would write for it: the same hash as that file (on
+    // POSIX; on Windows save_design writes CRLF line ends).
     const Chip g = Chip::from_design(line3());
     CHECK(g.chip_source == "in-memory design");
+#ifndef _WIN32
     CHECK(g.chip_sha256 == qpuforge::materials_detail::sha256_hex(qe_test::slurp(chip_path)));
+#endif
     qpuforge::ChipDesign other = line3();
     other.qubits[1].Rn_kOhm *= 1.001;
     CHECK(Chip::from_design(other).chip_sha256 != g.chip_sha256);

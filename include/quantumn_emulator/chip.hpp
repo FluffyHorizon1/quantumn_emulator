@@ -14,7 +14,12 @@
 //
 // Files are read once: the bytes that are hashed are the bytes that are parsed (by qpuforge::design_from_json and
 // qpuforge::materials_from_json, the parsers behind qpuforge::load_design and qpuforge::load_materials). Sources are
-// recorded by base name only, so no directory (which may name a user or a site) reaches an output.
+// recorded by base name only, so no directory (which may name a user or a site) reaches an output; that includes the
+// sidecar paths inside a chip file's own materials_source block.
+//
+// The hash of an in-memory design is that of the file qpuforge::save_design writes for it on POSIX systems (on
+// Windows save_design writes CRLF line ends, so that file's hash differs). It covers what design_to_json writes: 12
+// significant digits per number.
 #pragma once
 
 #include <qpuforge/qpuforge.hpp>
@@ -50,6 +55,18 @@ inline std::string design_file_text(const qpuforge::ChipDesign& D) {
 inline std::string base_name(const std::string& path) {
     const auto p = path.find_last_of("/\\");
     return p == std::string::npos ? path : path.substr(p + 1);
+}
+// A chip file's materials_source block (qpuforge `materials apply`) with every "sidecar" path, in nested "previous"
+// blocks too, reduced to its base name.
+inline qpuforge::Json base_name_sidecars(const qpuforge::Json& j) {
+    if (!j.is_obj()) return j;
+    qpuforge::Json out = qpuforge::Json::object();
+    for (const auto& [k, v] : j.items()) {
+        if (k == "sidecar" && v.type() == qpuforge::Json::Type::Str) out.set(k, base_name(v.str()));
+        else if (k == "previous") out.set(k, base_name_sidecars(v));
+        else out.set(k, v);
+    }
+    return out;
 }
 inline void require_qubits(const qpuforge::ChipDesign& D, const std::string& where) {
     if (D.qubits.empty()) throw std::runtime_error(where + ": the chip has no qubits");
@@ -103,7 +120,7 @@ struct Chip {
                                       : build_with_file(std::move(D), sidecar_path, pol, q_src, g_src);
         c.chip_sha256 = chip_detail::sha256(chip_bytes);
         c.chip_source = chip_detail::base_name(chip_path);
-        if (file_sets) c.chip_materials_source = cj["materials_source"];
+        if (file_sets) c.chip_materials_source = chip_detail::base_name_sidecars(cj["materials_source"]);
         return c;
     }
 
@@ -171,19 +188,25 @@ private:
         c.chip_sha256 = chip_detail::sha256(chip_detail::design_file_text(D));
         c.chip_source = "in-memory design";
         if (S) {
+            // A quantity tagged placeholder by its status or its provenance is a placeholder whether or not its flag is
+            // set: qpuforge's file reader sets the flag from the tags, but its checks (and apply_materials) test only
+            // the flag, which a sidecar built in memory may leave unset. With the flag set, qpuforge refuses a
+            // placeholder that carries a number and never applies one.
+            qpuforge::MaterialsSidecar Sn = *S;
+            for (auto& q : Sn.quantities) q.placeholder = q.placeholder || q.status == "placeholder" || q.provenance == "placeholder";
             qpuforge::MaterialsApplyOptions opt;
             opt.use_loss_tangent = pol.use_loss_tangent;
             // apply_materials checks every quantity before it writes D, and leaves D unchanged when it throws.
-            c.materials = qpuforge::apply_materials(*S, D, opt);
-            c.sidecar = *S;
+            c.materials = qpuforge::apply_materials(Sn, D, opt);
+            c.sidecar = Sn;
             c.sidecar_source = sidecar_name;
-            c.sidecar_block = qpuforge::materials_source_json(*S, c.materials, sidecar_name, sidecar_bytes, pol.use_loss_tangent);
+            c.sidecar_block = qpuforge::materials_source_json(Sn, c.materials, sidecar_name, sidecar_bytes, pol.use_loss_tangent);
             if (sidecar_bytes.empty()) c.sidecar_block.set("sidecar_sha256", qpuforge::Json());   // no file: no file hash
             // apply_materials writes one report line per quantity, in order.
-            for (std::size_t i = 0; i < c.materials.lines.size() && i < S->quantities.size(); ++i) {
+            for (std::size_t i = 0; i < c.materials.lines.size() && i < Sn.quantities.size(); ++i) {
                 const auto& l = c.materials.lines[i];
                 if (!l.applied) continue;
-                const auto& q = S->quantities[i];
+                const auto& q = Sn.quantities[i];
                 std::string src = "sidecar: " + q.name + ", provenance " + q.provenance;
                 if (!q.reference.empty()) src += " (" + q.reference + ")";
                 if (q.name == "loss_tangent") src += "; Q_dielectric = 1 / loss_tangent (uniform-loss model, opted in)";
