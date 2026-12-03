@@ -8,6 +8,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(QUANTUMN_EMULATOR_BUILD_TESTS "Build the tests/ CTest suite" ON)
+# Tests labelled "slow" (an in-process atomforge search, state-vector QEC cross-checks, ...) are registered only when
+# this is ON, so a plain `ctest` stays fast. Configure with it ON for a full run (`ctest -L slow` selects them).
+option(QUANTUMN_EMULATOR_SLOW_TESTS "Also register the tests labelled slow" OFF)
 
 # --- Sibling libraries, pinned to exact commits ------------------------------------------------
 # Both are header-only. SOURCE_SUBDIR points at a directory with no CMakeLists.txt, so
@@ -111,4 +114,35 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
     EXPECT_ATOMFORGE_COMMIT="${QUANTUMN_EMULATOR_ATOMFORGE_COMMIT}" EXPECT_QPUFORGE_COMMIT="${QUANTUMN_EMULATOR_QPUFORGE_COMMIT}")
   add_test(NAME pins COMMAND test_pins)
   set_tests_properties(pins PROPERTIES LABELS "unit" TIMEOUT 60)
+
+  # Test executables of the MVP: tests/<name>.cpp, with the shared helpers in tests/qe_test.hpp.
+  set(QE_TEST_TMPDIR ${CMAKE_CURRENT_BINARY_DIR}/test_tmp)
+  file(MAKE_DIRECTORY ${QE_TEST_TMPDIR})
+  function(qe_add_test_exe name)
+    add_executable(${name} tests/${name}.cpp)
+    target_link_libraries(${name} PRIVATE quantumn_emulator)
+    target_compile_options(${name} PRIVATE ${QUANTUMN_EMULATOR_COMPILE_OPTIONS})
+    target_compile_definitions(${name} PRIVATE QE_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+                                               QE_TEST_TMPDIR="${QE_TEST_TMPDIR}")
+    if(CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+      target_compile_definitions(${name} PRIVATE QE_SANITIZED=1)   # wall-clock limits do not apply under sanitizers
+    endif()
+  endfunction()
+  # qe_add_ctest(<test name> <executable> [args...]): a fast unit test.
+  function(qe_add_ctest tname exe)
+    add_test(NAME ${tname} COMMAND ${exe} ${ARGN})
+    set_tests_properties(${tname} PROPERTIES LABELS "unit" TIMEOUT 300)
+  endfunction()
+  # qe_add_slow_ctest(<test name> <executable> [args...]): registered only with QUANTUMN_EMULATOR_SLOW_TESTS=ON.
+  function(qe_add_slow_ctest tname exe)
+    if(QUANTUMN_EMULATOR_SLOW_TESTS)
+      add_test(NAME ${tname} COMMAND ${exe} ${ARGN})
+      set_tests_properties(${tname} PROPERTIES LABELS "slow" TIMEOUT 1800)
+    endif()
+  endfunction()
+
+  # QE-3: Chip (chip design + forge.materials.v0 sidecar) with provenance
+  qe_add_test_exe(test_chip)
+  qe_add_ctest(chip test_chip)
+  qe_add_slow_ctest(chip_atomforge_roundtrip test_chip slow)
 endif()
