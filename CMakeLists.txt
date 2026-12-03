@@ -154,4 +154,8 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   qe_add_test_exe(test_device)
   qe_add_ctest(device test_device)
   qe_add_slow_ctest(device_pulse_level_cz test_device slow)
+
+  # QE-5: Emulator and NoiseSpec over qpuforge (trajectory and density-matrix backends)
+  qe_add_test_exe(test_emulate)
+  qe_add_ctest(emulate test_emulate)
 endif()
