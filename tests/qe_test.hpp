@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -16,9 +17,13 @@ inline int& failures() {
     return n;
 }
 
-// |a - b| <= tol * max(|a|, |b|)
-inline bool rel_close(double a, double b, double tol) { return std::abs(a - b) <= tol * std::max(std::abs(a), std::abs(b)); }
+// |a - b| <= tol * max(|a|, |b|) for finite values; a value that is not finite (inf, nan) is close only to itself.
+inline bool rel_close(double a, double b, double tol) {
+    if (!std::isfinite(a) || !std::isfinite(b)) return a == b;
+    return std::abs(a - b) <= tol * std::max(std::abs(a), std::abs(b));
+}
 inline double rel_diff(double a, double b) {
+    if (!std::isfinite(a) || !std::isfinite(b)) return a == b ? 0.0 : std::numeric_limits<double>::infinity();
     const double m = std::max(std::abs(a), std::abs(b));
     return m == 0 ? 0.0 : std::abs(a - b) / m;
 }

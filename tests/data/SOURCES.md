@@ -12,3 +12,13 @@ content hashes so that an accidental edit fails.
 
 The chip designs used by the tests are generated in-process with `qpuforge::generate` or built from qpuforge's
 presets; no chip file is stored here.
+
+## Golden files
+
+Written by a test's own `write-golden` mode from the code of the commit that adds them, and reviewed before
+committing. They pin the numbers so that a change in the model, the pins or the code shows up as a failing test; the
+file is then regenerated on purpose and the diff reviewed. They are model-based estimates, not measurements.
+
+| File | Written by | Compared |
+|---|---|---|
+| `golden-device-line3.json` | `test_device write-golden <path>` (QE-4) | every number to 1e-9 relative, other values exactly |

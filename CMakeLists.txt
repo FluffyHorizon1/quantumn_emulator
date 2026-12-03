@@ -149,4 +149,9 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   qe_add_test_exe(test_chip)
   qe_add_ctest(chip test_chip)
   qe_add_slow_ctest(chip_atomforge_roundtrip test_chip slow)
+
+  # QE-4: DeviceModel and the device parameter table
+  qe_add_test_exe(test_device)
+  qe_add_ctest(device test_device)
+  qe_add_slow_ctest(device_pulse_level_cz test_device slow)
 endif()
