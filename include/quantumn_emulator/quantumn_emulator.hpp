@@ -3,3 +3,4 @@
 #include "emulator.hpp"
 #include "chip.hpp"
 #include "device.hpp"
+#include "emulate.hpp"
