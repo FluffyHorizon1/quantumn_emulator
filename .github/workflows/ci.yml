@@ -11,6 +11,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least privilege. No job pushes, releases, or writes security events.
+# gitleaks also reads pull-request metadata; that extra read is set on that job.
 permissions:
   contents: read
 
@@ -63,3 +64,120 @@ jobs:
       - name: Test
         working-directory: build
         run: ctest --output-on-failure --timeout 600
+
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # v3 is the Node 24 release. v2 stops working on GitHub-hosted runners
+      # after the Node 20 removal. This repository is owned by a user account,
+      # so the action does not require a GITLEAKS_LICENSE.
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+
+  osv-scanner:
+    name: osv-scanner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # C++ dependencies are CMake FetchContent git pins, not a pip, cargo,
+      # npm, vcpkg, or conan lockfile. OSV-Scanner is the advisory scan for
+      # that shape: it matches git commits against the OSV database, which is
+      # how C/C++ commit ranges are published. The pins are fetched here so
+      # the scan sees them; they are not copied into the repository.
+      - name: Fetch pinned atomforge and qpuforge commits
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          pin() {
+            local name="$1"
+            local sha
+            sha=$(sed -n "s/^set(QUANTUMN_EMULATOR_${name}_COMMIT[[:space:]]*\([0-9a-f]\{40\}\)).*/\1/p" CMakeLists.txt)
+            if [ -z "$sha" ]; then
+              echo "CMakeLists.txt has no ${name} pin" >&2
+              exit 1
+            fi
+            printf '%s\n' "$sha"
+          }
+          fetch() {
+            local dir="$1" repo="$2" sha="$3"
+            rm -rf "$dir"
+            mkdir -p "$dir"
+            git -C "$dir" init -q
+            git -C "$dir" remote add origin "https://github.com/FluffyHorizon1/${repo}.git"
+            git -C "$dir" fetch --depth 1 origin "$sha"
+            git -C "$dir" checkout -q --detach FETCH_HEAD
+            local got
+            got=$(git -C "$dir" rev-parse HEAD)
+            if [ "$got" != "$sha" ]; then
+              echo "${repo}: checkout is ${got}, pin is ${sha}" >&2
+              exit 1
+            fi
+            echo "${repo} ${got}"
+          }
+          fetch .audit/atomforge atomforge "$(pin ATOMFORGE)"
+          fetch .audit/qpuforge qpuforge "$(pin QPUFORGE)"
+
+      - uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --allow-no-lockfiles
+            --include-git-root
+            -r
+            ./
+
+  # One check a ruleset can require. It needs every job above: the compiler
+  # matrix (gcc and clang, each with and without -Werror), gitleaks, and
+  # osv-scanner. `if: always()` makes this job run and fail, rather than be
+  # skipped, when a job it needs fails, is cancelled, or is skipped.
+  # Making this check required is a repository ruleset change for the owner.
+  ci-pass:
+    name: ci-pass
+    needs: [build-and-test, gitleaks, osv-scanner]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All required jobs succeeded
+        env:
+          BUILD_AND_TEST: ${{ needs.build-and-test.result }}
+          GITLEAKS: ${{ needs.gitleaks.result }}
+          OSV_SCANNER: ${{ needs.osv-scanner.result }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+
+          jobs = {
+              "build-and-test (gcc, gcc (werror), clang, clang (werror))": os.environ["BUILD_AND_TEST"],
+              "gitleaks": os.environ["GITLEAKS"],
+              "osv-scanner": os.environ["OSV_SCANNER"],
+          }
+          failed = [
+              f"{name}={result}"
+              for name, result in jobs.items()
+              if result != "success"
+          ]
+          if failed:
+              print("required jobs did not succeed: " + ", ".join(failed))
+              sys.exit(1)
+          print("required jobs succeeded: " + ", ".join(jobs))
+          PY
