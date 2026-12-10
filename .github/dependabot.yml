@@ -4,7 +4,7 @@
 # package ecosystem is declared: Dependabot errors when the manifest is
 # missing, and it has no CMake FetchContent ecosystem. atomforge and
 # qpuforge stay pinned to commits in CMakeLists.txt and are scanned by
-# .github/workflows/dependency-audit.yml.
+# the osv-scanner job in .github/workflows/ci.yml.
 version: 2
 updates:
   - package-ecosystem: github-actions
