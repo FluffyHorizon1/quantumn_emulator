@@ -114,6 +114,10 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
     EXPECT_ATOMFORGE_COMMIT="${QUANTUMN_EMULATOR_ATOMFORGE_COMMIT}" EXPECT_QPUFORGE_COMMIT="${QUANTUMN_EMULATOR_QPUFORGE_COMMIT}")
   add_test(NAME pins COMMAND test_pins)
   set_tests_properties(pins PROPERTIES LABELS "unit" TIMEOUT 60)
+  # Docs policy (QE-2): banner string present, substrate_cell() caveat present, no denylisted identifier words.
+  add_test(NAME docs_banner
+           COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/docs_banner.cmake)
+  set_tests_properties(docs_banner PROPERTIES LABELS "unit;docs" TIMEOUT 60)
 
   # Test executables of the MVP: tests/<name>.cpp, with the shared helpers in tests/qe_test.hpp.
   set(QE_TEST_TMPDIR ${CMAKE_CURRENT_BINARY_DIR}/test_tmp)

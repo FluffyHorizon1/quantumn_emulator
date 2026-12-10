@@ -14,13 +14,19 @@ It is built on two Secured Cyber Solutions libraries:
 
 ## Status
 
+> **Every result from this project is a model-based estimate, not a measurement.**
+> It is computed from simplified models using assumed input values and has not been
+> validated against hardware. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) and the
+> [design note](docs/DESIGN.md).
+
 **Early scaffold (v0.1.0).** What exists today:
 
 - `quantumn_emulator::EmulatedChip`, configured by a `ChipSpec`
   (qubit count, substrate prototype, lattice constant);
 - ideal (noise-free) basis-state probabilities of a logical circuit, evaluated
   with qpuforge's state-vector simulator (up to 24 qubits);
-- the chip's substrate unit cell, built with atomforge;
+- the chip's substrate unit cell, built with atomforge. The scaffold's `substrate_cell()`
+  does not feed any qubit parameter; there is no link from atomistic results to qubit behaviour yet;
 - one smoke test.
 
 Not yet implemented: noise and calibration models, pulse-level control, and
