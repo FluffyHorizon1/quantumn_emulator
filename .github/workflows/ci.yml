@@ -144,14 +144,92 @@ jobs:
             -r
             ./
 
+  # One command on the 5-qubit line and on gen0_surface17. Ten minutes is the
+  # limit from the MVP exit criterion.
+  e2e:
+    name: e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list \
+            /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get -o Acquire::Retries=5 update; then ok=1; break; fi
+            echo "apt-get update failed (attempt $attempt); retrying..."
+            sleep $((attempt * 4))
+          done
+          if [ "$ok" != 1 ]; then echo "apt-get update failed after retries" >&2; exit 100; fi
+          sudo apt-get -o Acquire::Retries=5 install -y cmake ninja-build g++
+
+      - name: Build the command
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++
+          cmake --build build --parallel --target qe_cli
+
+      - name: Run the 5-qubit line and gen0_surface17
+        run: |
+          mkdir -p reports
+          ./build/quantumn_emulator run --preset line5 --bench ghz,rb1q --seed 1 --out reports/line5.json
+          ./build/quantumn_emulator run --preset gen0_surface17 --bench ghz,rb1q,memory --seed 1 --out reports/gen0_surface17.json
+
+      - name: Both reports name the pins and carry the banner
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+
+          text = pathlib.Path("CMakeLists.txt").read_text()
+
+          def pin(name):
+              match = re.search(
+                  rf"^set\(QUANTUMN_EMULATOR_{name}_COMMIT\s+([0-9a-f]{{40}})\)",
+                  text,
+                  re.M,
+              )
+              if not match:
+                  raise SystemExit(f"CMakeLists.txt has no {name} pin")
+              return match.group(1)
+
+          atomforge = pin("ATOMFORGE")
+          qpuforge = pin("QPUFORGE")
+          banner = "model-based estimate, not a measurement"
+          for path in ("reports/line5.json", "reports/gen0_surface17.json"):
+              doc = json.loads(pathlib.Path(path).read_text())
+              if doc.get("banner") != banner:
+                  raise SystemExit(f"{path} is missing the banner")
+              if doc["pins"]["atomforge"]["commit"] != atomforge:
+                  raise SystemExit(f"{path} atomforge pin does not match CMakeLists.txt")
+              if doc["pins"]["qpuforge"]["commit"] != qpuforge:
+                  raise SystemExit(f"{path} qpuforge pin does not match CMakeLists.txt")
+              print(f"{path}: pins and banner ok")
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-json
+          path: reports/*.json
+          retention-days: 14
+          if-no-files-found: error
+
   # One check a ruleset can require. It needs every job above: the compiler
-  # matrix (gcc and clang, each with and without -Werror), gitleaks, and
-  # osv-scanner. `if: always()` makes this job run and fail, rather than be
-  # skipped, when a job it needs fails, is cancelled, or is skipped.
-  # Making this check required is a repository ruleset change for the owner.
+  # matrix (gcc and clang, each with and without -Werror), gitleaks,
+  # osv-scanner, and the end-to-end report. `if: always()` makes this job run
+  # and fail, rather than be skipped, when a job it needs fails, is cancelled,
+  # or is skipped. Making this check required is a repository ruleset change
+  # for the owner.
   ci-pass:
     name: ci-pass
-    needs: [build-and-test, gitleaks, osv-scanner]
+    needs: [build-and-test, gitleaks, osv-scanner, e2e]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -161,6 +239,7 @@ jobs:
           BUILD_AND_TEST: ${{ needs.build-and-test.result }}
           GITLEAKS: ${{ needs.gitleaks.result }}
           OSV_SCANNER: ${{ needs.osv-scanner.result }}
+          E2E: ${{ needs.e2e.result }}
         run: |
           python3 - <<'PY'
           import os
@@ -170,6 +249,7 @@ jobs:
               "build-and-test (gcc, gcc (werror), clang, clang (werror))": os.environ["BUILD_AND_TEST"],
               "gitleaks": os.environ["GITLEAKS"],
               "osv-scanner": os.environ["OSV_SCANNER"],
+              "e2e": os.environ["E2E"],
           }
           failed = [
               f"{name}={result}"
