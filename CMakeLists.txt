@@ -166,4 +166,9 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   # QE-7: single-qubit Clifford randomized benchmarking
   qe_add_test_exe(test_rb)
   qe_add_ctest(rb test_rb)
+
+  # QE-8: surface-code memory wrapper over qpuforge QEC
+  qe_add_test_exe(test_memory)
+  qe_add_ctest(memory test_memory)
+  qe_add_slow_ctest(memory_statevector test_memory slow)
 endif()
