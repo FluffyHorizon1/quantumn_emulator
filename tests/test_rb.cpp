@@ -212,6 +212,78 @@ void test_fit_and_guards() {
     CHECK(short_rb.fit_quality == "at_bound" || short_rb.fit_quality == "ill_conditioned");
     CHECK(std::isnan(short_rb.epc));
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(full, 0, {2, 10}, 1, 1); }));   // 2 sequences: rejected before simulating
+    // Fewer than 3 distinct lengths is rejected before any sequence runs. The message is this exact
+    // single_qubit_rb text: fit_rb_decay throws its own "3 distinct" line only after the sequences, and
+    // 4e6 of them took about 47 s at -O1. rb_sequences_simulated stays 0 when the up-front check fires.
+    {
+        rb_sequences_simulated = 0;
+        std::string msg;
+        try {
+            (void)single_qubit_rb(full, 0, {2, 2, 10, 10}, 1000000, 1);
+        } catch (const std::invalid_argument& e) {
+            msg = e.what();
+        }
+        CHECKF(msg == "single_qubit_rb: need at least 3 distinct sequence lengths before any sequence is simulated",
+               "two distinct lengths: message '%s'", msg.c_str());
+        CHECKF(rb_sequences_simulated == 0, "sequences simulated before rejection: %llu",
+               static_cast<unsigned long long>(rb_sequences_simulated));
+        CHECK(qe_test::throws([] { (void)fit_rb_decay({1, 1, 5, 5}, {1, 0.9, 0.8, 0.7}); }));
+    }
+    // Exactly a quarter stays ok. The next double below stays ok; the next double above is imprecise.
+    // Flipping <= to < rejects 0.25. A threshold of 0.1 or 0.04 rejects 0.25 as well.
+    CHECK(!is_imprecise(0.25));
+    CHECK(!is_imprecise(std::nextafter(0.25, 0.0)));
+    CHECK(is_imprecise(std::nextafter(0.25, 1.0)));
+    // The same cut on a fixed decay plus a fixed noise pattern. sigma 0.04014 leaves p_sem/(1-p) near 0.175
+    // (ok, inside 0.15-0.20); sigma 0.07455 leaves it near 0.325 (imprecise, inside 0.30-0.35).
+    {
+        const double p0 = 0.9931, A0 = 0.47, B0 = 0.51;
+        const double z[8] = {1, -1, 0.5, -0.5, 0.25, -0.25, 0.75, -0.75};
+        auto series = [&](double sigma) {
+            std::vector<double> xs, ys;
+            std::size_t i = 0;
+            for (int m : {1, 5, 20, 60, 150, 300})
+                for (int k = 0; k < 4; ++k, ++i) {
+                    xs.push_back(m);
+                    ys.push_back(A0 * std::pow(p0, m) + B0 + sigma * z[i % 8]);
+                }
+            return fit_rb_decay(xs, ys);
+        };
+        const RBFit precise = series(0.04014);
+        const double rel = precise.p_sem / (1.0 - precise.p);
+        CHECK(precise.quality == RBFit::Quality::Ok && precise.ok());
+        CHECKF(rel >= 0.15 && rel <= 0.20, "relative SEM %.4f is outside 0.15-0.20", rel);
+        const RBFit loose = series(0.07455);
+        CHECK(loose.quality == RBFit::Quality::Imprecise && !loose.ok());
+        CHECK(std::isnan(loose.p) && std::isnan(loose.A));
+        CHECKF(loose.rel_sem >= 0.30 && loose.rel_sem <= 0.35, "relative SEM %.4f is outside 0.30-0.35", loose.rel_sem);
+    }
+    // NaN and Inf are rejected before the length sort (sorting a NaN is undefined).
+    {
+        std::string msg;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        CHECK(qe_test::throws([&] { (void)fit_rb_decay({nan, 2, 3, 4}, {0.9, 0.8, 0.7, 0.6}); }, &msg));
+        CHECKF(qe_test::contains(msg, "finite"), "NaN length: '%s'", msg.c_str());
+        CHECK(qe_test::throws([&] { (void)fit_rb_decay({1, 2, 3, 4}, {0.9, inf, 0.7, 0.6}); }, &msg));
+        CHECKF(qe_test::contains(msg, "finite"), "infinite survival: '%s'", msg.c_str());
+        CHECK(qe_test::throws([&] { (void)fit_rb_decay({1, 2, -inf, 4}, {0.9, 0.8, 0.7, 0.6}); }, &msg));
+        CHECK(qe_test::throws([&] { (void)fit_rb_decay({1, 2, 3, 4}, {0.9, 0.8, nan, 0.6}); }, &msg));
+    }
+    // Imprecise, on its own: the same short lengths over 12 seeds. Seeds that avoid the scan edge land on an
+    // interior minimum with a small A and an EPC several times err_1q; none may come back ok, and the guard that
+    // catches them must be the precision check (relative standard error of 1 - p above 1/4).
+    {
+        const double err_1q = full.device().report().q[0].err_1q;
+        int imprecise = 0;
+        for (unsigned seed = 1; seed <= 12; ++seed) {
+            const RBResult r = single_qubit_rb(full, 0, {2, 10, 30, 80}, 2, seed);
+            if (r.fit_quality == "imprecise") ++imprecise;
+            CHECKF(!r.fit_ok, "short lengths, seed %u: fit %s with EPC %.3g (err_1q %.3g)", seed, r.fit_quality.c_str(), r.epc, err_1q);
+        }
+        std::printf("short lengths over 12 seeds: %d rejected as imprecise\n", imprecise);
+        CHECK(imprecise >= 1);
+    }
     const Emulator emu = emulator(line3(), {"all"});
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 3, {1, 2}, 2, 1); }));   // no such qubit
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 0, {0, 2}, 2, 1); }));   // length 0
