@@ -27,7 +27,12 @@ It is built on two Secured Cyber Solutions libraries:
   with qpuforge's state-vector simulator (up to 24 qubits);
 - the chip's substrate unit cell, built with atomforge. The scaffold's `substrate_cell()`
   does not feed any qubit parameter; there is no link from atomistic results to qubit behaviour yet;
-- one smoke test.
+- a CTest suite (`ctest`): `smoke` (ideal Bell-state probabilities),
+  `pins` (dependency pins and versions match `CMakeLists.txt`), `docs_banner` (docs
+  provenance policy), and the unit tests `chip`, `device`, `emulate`, `idle`, `rb`,
+  `memory` and `report`. Slower cross-checks (`chip_atomforge_roundtrip`,
+  `device_pulse_level_cz`, `memory_statevector`) are registered only when configured
+  with `-DQUANTUMN_EMULATOR_SLOW_TESTS=ON` (select them with `ctest -L slow`).
 
 Not yet implemented: noise and calibration models, pulse-level control, and
 any link from material properties to qubit parameters. Results from this

@@ -1,9 +1,10 @@
 # quantumn_emulator: design note
 
 **Status: design sketch for the MVP. Names and signatures are proposals and
-may change in review.** Everything here is a *model-based estimate, not a
-measurement*: results will be computed from simplified models using assumed
-input values. See [LIMITATIONS.md](LIMITATIONS.md) before reading any number.
+may change in review.** Everything here is a
+*model-based estimate, not a measurement*: results will be computed from
+simplified models using assumed input values. See [LIMITATIONS.md](LIMITATIONS.md)
+before reading any number.
 
 What exists in v0.1.0: an ideal circuit evaluator (`EmulatedChip`) and an
 atomforge substrate cell. The rest of this note describes the planned MVP.
