@@ -210,7 +210,9 @@ private:
                 std::string src = "sidecar: " + q.name + ", provenance " + q.provenance;
                 if (!q.reference.empty()) src += " (" + q.reference + ")";
                 if (q.name == "loss_tangent") src += "; Q_dielectric = 1 / loss_tangent (uniform-loss model, opted in)";
-                (l.field == "materials.junction_gap_ueV" ? g_src : q_src) = src;
+                // Key on the field the line writes. A future quantity must not be recorded as the source of Q or the gap.
+                if (l.field == "materials.junction_gap_ueV") g_src = src;
+                else if (l.field == "materials.Q_dielectric") q_src = src;
             }
         }
         c.Q_source = std::move(q_src);

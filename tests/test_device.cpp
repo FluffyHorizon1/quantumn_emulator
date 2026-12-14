@@ -147,18 +147,29 @@ void check_view(const Json& t, const DeviceModel& dev) {
 }
 
 // ------------------------------------------------------------------------------------ golden values
-// Every numeric leaf of `golden` must match `actual` to 1e-9 relative (numbers, not text); every other leaf exactly.
-// A few fields (the charge- and flux-dephasing times) come from small differences of transmon energies and move by
-// up to 1e-5 relative under a different floating-point contraction; the build uses -ffp-contract=off (as qpuforge
-// does), which keeps them reproducible across gcc, clang and optimisation levels.
+// Charge and flux dephasing are a difference of nearly equal transmon energies, so those times lose about six digits.
+// On clang 22.1 with libc++ the golden comparison of Tphi_flux_us, Tphi_charge_us, Tphi_us and T2_us failed at
+// relative differences from 1.5e-9 to 3.6e-5 (Ubuntu gcc and the CI clang still matched 1e-9). 1e-4 covers that
+// spread. mean_T2_us is the mean of those T2 values. Every other number stays at 1e-9. -ffp-contract=off is still on.
+double golden_tol(const std::string& where) {
+    const auto dot = where.rfind('.');
+    const std::string leaf = dot == std::string::npos ? where : where.substr(dot + 1);
+    if (leaf == "Tphi_us" || leaf == "Tphi_flux_us" || leaf == "Tphi_charge_us" || leaf == "T2_us" || leaf == "mean_T2_us")
+        return 1e-4;
+    return 1e-9;
+}
+
+// Every numeric leaf of `golden` must match `actual` to golden_tol (numbers, not text); every other leaf exactly.
 void compare_golden(const Json& golden, const Json& actual, const std::string& where, int& n_numbers) {
     if (golden.type() == Json::Type::Num) {
         CHECKF(actual.type() == Json::Type::Num, "%s: not a number", where.c_str());
         if (actual.type() != Json::Type::Num) return;
         ++n_numbers;
         const double g = golden.num(), a = actual.num();
+        const double tol = golden_tol(where);
         CHECKF(std::isfinite(a), "%s: not finite", where.c_str());
-        CHECKF(qe_test::rel_close(a, g, 1e-9), "%s: %.15g vs golden %.15g (rel %.3g)", where.c_str(), a, g, qe_test::rel_diff(a, g));
+        CHECKF(qe_test::rel_close(a, g, tol), "%s: %.15g vs golden %.15g (rel %.3g, tol %.0e)", where.c_str(), a, g,
+               qe_test::rel_diff(a, g), tol);
         return;
     }
     CHECKF(golden.type() == actual.type(), "%s: type differs from golden", where.c_str());

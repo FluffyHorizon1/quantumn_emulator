@@ -121,6 +121,7 @@ void test_idle_schedule() {
     CHECK(qe_test::throws([] { (void)idle_schedule(3, 3, {}, 10); }));
     CHECK(qe_test::throws([] { (void)idle_schedule(0, 3, {}, -1); }));
     CHECK(qe_test::throws([] { (void)idle_schedule(0, 3, {}, 10, 0); }));
+    CHECK(qe_test::throws([] { (void)idle_schedule(0, 3, {}, 10, kMaxIdleMoments + 1); }));
     // Without noise, the idle schedule leaves the prepared state unchanged.
     const Emulator quiet = emulator({"all"});
     const qpuforge::DensityMatrix rho = run(quiet, idle_schedule(kQubit, 3, {native_x(kQubit)}, 5000, 3), "noiseless idle");

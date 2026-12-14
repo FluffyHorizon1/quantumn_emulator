@@ -1,9 +1,11 @@
 // quantumn_emulator run — chip and sidecar to report.json.
 #include <quantumn_emulator/quantumn_emulator.hpp>
 
+#include <cerrno>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -41,8 +43,8 @@ int main(int argc, char** argv) {
     }
     const std::string cmd = argv[1];
     if (cmd == "--help" || cmd == "-h" || cmd == "help") {
-        usage(std::cerr);
-        return 2;
+        usage(std::cout);
+        return 0;
     }
     if (cmd != "run") {
         std::cerr << "unknown command '" << cmd << "'\n";
@@ -68,15 +70,19 @@ int main(int argc, char** argv) {
         else if (a == "--bench") bench = need("--bench");
         else if (a == "--seed") {
             const std::string v = need("--seed");
-            try {
-                std::size_t used = 0;
-                const unsigned long n = std::stoul(v, &used);
-                if (used != v.size()) throw std::invalid_argument("seed");
-                seed = static_cast<unsigned>(n);
-            } catch (const std::exception&) {
+            // std::stoul accepts a leading '-' and wraps, and a value above UINT_MAX would be truncated by the
+            // cast to unsigned. Digits only, and only what fits in unsigned.
+            bool digits = !v.empty();
+            for (char c : v)
+                if (c < '0' || c > '9') digits = false;
+            errno = 0;
+            char* end = nullptr;
+            const unsigned long long n = digits ? std::strtoull(v.c_str(), &end, 10) : 0;
+            if (!digits || end != v.c_str() + v.size() || errno == ERANGE || n > std::numeric_limits<unsigned>::max()) {
                 std::cerr << "seed is not an unsigned integer: " << v << "\n";
                 return 2;
             }
+            seed = static_cast<unsigned>(n);
         } else {
             std::cerr << "unknown option '" << a << "'\n";
             usage(std::cerr);
@@ -96,6 +102,7 @@ int main(int argc, char** argv) {
         std::cerr << "--bench is empty\n";
         return 2;
     }
+    bool any_bench = false;
     for (const auto& name : split_commas(bench)) {
         if (name == "ghz") opt.ghz = true;
         else if (name == "rb1q") opt.rb1q = true;
@@ -104,6 +111,11 @@ int main(int argc, char** argv) {
             std::cerr << "unknown benchmark '" << name << "' (known: ghz, rb1q, memory)\n";
             return 2;
         }
+        any_bench = true;
+    }
+    if (!any_bench) {
+        std::cerr << "--bench names no benchmark\n";
+        return 2;
     }
 
     try {

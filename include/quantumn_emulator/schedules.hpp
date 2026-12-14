@@ -16,9 +16,32 @@
 namespace quantumn_emulator {
 
 // Native single-qubit ops for hand-built schedules, with the matrix qpuforge::execute applies (Gate::u).
-inline qpuforge::Gate native_x(int q) { return {qpuforge::Op::X, {q}, qpuforge::gates::X(), 0, -1, "x"}; }
-inline qpuforge::Gate native_sx(int q) { return {qpuforge::Op::SX, {q}, qpuforge::gates::SX(), 0, -1, "sx"}; }
-inline qpuforge::Gate native_rz(int q, double angle) { return {qpuforge::Op::RZ, {q}, qpuforge::gates::RZ(angle), angle, -1, "rz"}; }
+// Field by field: an aggregate initializer would follow qpuforge::Gate's declaration order.
+inline qpuforge::Gate native_x(int q) {
+    qpuforge::Gate g;
+    g.op = qpuforge::Op::X;
+    g.q = {q};
+    g.u = qpuforge::gates::X();
+    g.name = "x";
+    return g;
+}
+inline qpuforge::Gate native_sx(int q) {
+    qpuforge::Gate g;
+    g.op = qpuforge::Op::SX;
+    g.q = {q};
+    g.u = qpuforge::gates::SX();
+    g.name = "sx";
+    return g;
+}
+inline qpuforge::Gate native_rz(int q, double angle) {
+    qpuforge::Gate g;
+    g.op = qpuforge::Op::RZ;
+    g.q = {q};
+    g.u = qpuforge::gates::RZ(angle);
+    g.theta = angle;
+    g.name = "rz";
+    return g;
+}
 
 namespace schedule_detail {
 // A native single-qubit op on qubit q whose matrix matches its opcode (execute applies Gate::u, so an X with an
@@ -36,6 +59,9 @@ inline void check_native_1q(const qpuforge::Gate& g, int q, const char* who) {
 }
 } // namespace schedule_detail
 
+// More moments than this would allocate without a bound. 100000 empty moments is finer than a gate time.
+inline constexpr int kMaxIdleMoments = 100000;
+
 // Prepare physical qubit `phys_qubit` (of a chip with `n_phys` qubits) with the native ops `prep`, then idle for
 // t_ns, split into n_moments equal empty moments. Only that qubit is simulated.
 //
@@ -45,7 +71,8 @@ inline void check_native_1q(const qpuforge::Gate& g, int q, const char* who) {
 inline Schedule idle_schedule(int phys_qubit, int n_phys, const std::vector<qpuforge::Gate>& prep, double t_ns, int n_moments = 1) {
     if (n_phys < 1 || phys_qubit < 0 || phys_qubit >= n_phys) throw std::invalid_argument("idle_schedule: qubit out of range");
     if (!(t_ns >= 0) || !std::isfinite(t_ns)) throw std::invalid_argument("idle_schedule: t_ns must be finite and >= 0");
-    if (n_moments < 1) throw std::invalid_argument("idle_schedule: n_moments must be >= 1");
+    if (n_moments < 1 || n_moments > kMaxIdleMoments)
+        throw std::invalid_argument("idle_schedule: n_moments must be in [1, " + std::to_string(kMaxIdleMoments) + "]");
     qpuforge::Compiled P;
     P.n_phys = n_phys;
     P.nclbits = 0;

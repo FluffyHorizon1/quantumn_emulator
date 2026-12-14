@@ -5,6 +5,7 @@
 
 #include "qe_test.hpp"
 
+#include <cmath>
 #include <random>
 
 #ifdef _OPENMP
@@ -338,6 +339,49 @@ void test_noise_spec_and_guards() {
     CHECK(r10.rho && r10.rho->dim() == 1024);
     CHECK(qe_test::throws([&] { (void)big.run(qpuforge::ghz(11), dm); }, &msg));
     CHECK(qe_test::contains(msg, "10 active qubits"));
+
+    // A mid-circuit reset has no single ideal final state: the density fidelity is NaN, not rho.fidelity(ideal).
+    qpuforge::Circuit mid;
+    mid.n = 1;
+    mid.name = "mid-reset";
+    mid.h(0);
+    mid.reset(0);
+    mid.h(0);
+    const Schedule dyn = emu5.compile(mid);
+    CHECK(dyn.prog.dynamic);
+    const Result dyn_r = run_density(emu5, dyn, false, "mid-circuit reset");
+    CHECK(std::isnan(dyn_r.fidelity));
+
+    // An op or a measure on a qubit that is not active would be sim_index() == -1 inside qpuforge::execute.
+    qpuforge::Compiled idle1;
+    idle1.n_phys = 5;
+    idle1.active = {0};
+    idle1.layout_initial = idle1.layout_final = {0};
+    qpuforge::Moment x1;
+    qpuforge::Gate x;
+    x.op = qpuforge::Op::X;
+    x.q = {1};
+    x.u = qpuforge::gates::X();
+    x.name = "x";
+    x1.ops.push_back(x);
+    x1.duration_ns = 20;
+    idle1.moments.push_back(x1);
+    CHECK(qe_test::throws([&] { (void)emu5.run(Schedule{idle1, "x on idle"}, dm); }, &msg));
+    CHECK(qe_test::contains(msg, "not active"));
+    qpuforge::Compiled meas;
+    meas.n_phys = 5;
+    meas.active = {0};
+    meas.measures = {{1, 0}};
+    CHECK(qe_test::throws([&] { (void)emu5.ideal_state(Schedule{meas, "measure idle"}); }, &msg));
+    CHECK(qe_test::contains(msg, "measures a qubit that is not active"));
+
+    // 25 active qubits is under qpuforge's own 28, and a 4 GiB state vector. The emulator stops at 24, before allocating.
+    const Emulator wide = make_emulator(line(25));
+    qpuforge::Compiled many;
+    many.n_phys = 25;
+    for (int k = 0; k < 25; ++k) many.active.push_back(k);
+    CHECK(qe_test::throws([&] { (void)wide.ideal_state(Schedule{many, "25"}); }, &msg));
+    CHECK(qe_test::contains(msg, "24 active qubits"));
 }
 
 } // namespace

@@ -6,6 +6,8 @@
 
 #include "qe_test.hpp"
 
+#include <cmath>
+
 using namespace quantumn_emulator;
 
 namespace {
@@ -55,6 +57,9 @@ void test_table() {
                           qpuforge::gates::S(), qpuforge::gates::Sdg(), qpuforge::gates::SX(), qpuforge::gates::SXdg()})
         CHECK(clifford_1q_index(g) >= 0);
     CHECK(clifford_1q_index(qpuforge::gates::T()) < 0);   // not a Clifford
+    CHECK(qe_test::throws([] { (void)clifford_1q_compose(-1, 0); }));
+    CHECK(qe_test::throws([] { (void)clifford_1q_compose(0, 24); }));
+    CHECK(qe_test::throws([] { (void)clifford_1q_inverse(24); }));
     // Composition and inverse tables agree with the matrices.
     for (int a = 0; a < 24; ++a) {
         CHECK(clifford_1q_compose(a, clifford_1q_inverse(a)) == clifford_1q_index(qpuforge::gates::I()));
@@ -79,6 +84,7 @@ void test_noiseless() {
     const RBResult d = single_qubit_rb(emu, 1, lengths, 6, 11);   // density: exact, up to rounding
     for (std::size_t i = 0; i < lengths.size(); ++i)
         CHECKF(std::abs(d.survival[i] - 1) < 1e-12, "noiseless density survival at m=%d: %.17g", lengths[i], d.survival[i]);
+    CHECK(d.fit_ok && d.fit_quality == "degenerate");
     CHECK(d.epc == 0 && d.epc_sem == 0);
     RBOptions traj;
     traj.backend = Backend::Trajectories;
@@ -176,8 +182,11 @@ void test_full_noise() {
     const RBResult r = single_qubit_rb(emu, 1, {2, 50, 200, 500, 1000, 2000}, 20, 7);
     const double ratio = r.epc / err_1q;
     std::printf("full-noise RB on Q1: EPC %.4e +- %.1e, QubitReport::err_1q %.4e, ratio %.3f\n", r.epc, r.epc_sem, err_1q, ratio);
-    // A documented sanity band, not a validation: EPC within [0.5, 2] x qpuforge's per-gate err_1q.
+    // err_1q on this generated line is about 2.2e-4, and the fitted EPC is about 2e-4. Tolerance: [0.5, 2] times
+    // err_1q (about [1.1e-4, 4.4e-4]). An EPC parked on the fit's scan floor (~5e-10) is outside that band.
+    CHECK(r.fit_ok && r.fit_quality == "ok");
     CHECKF(ratio >= 0.5 && ratio <= 2.0, "EPC / err_1q = %.3f is outside [0.5, 2]", ratio);
+    CHECKF(r.epc > 1e-4 && r.epc < 4.5e-4, "EPC %.4e is not the known ~2e-4", r.epc);
     CHECK(r.survival.size() == 6 && r.survival_sem.size() == 6);
 }
 
@@ -190,7 +199,19 @@ void test_fit_and_guards() {
     const RBFit f = fit_rb_decay(x, y);
     CHECKF(std::abs(f.p - 0.9931) < 1e-9 && std::abs(f.A - 0.47) < 1e-7 && std::abs(f.B - 0.51) < 1e-7, "fit p %.12f A %.9f B %.9f",
            f.p, f.A, f.B);
+    CHECK(f.ok() && f.quality == RBFit::Quality::Ok);
     CHECK(qe_test::throws([] { (void)fit_rb_decay({1, 2}, {1, 1}); }));
+    // The survivals of a short full-noise run: a real drop of about 1e-2, still linear in m. The unconstrained
+    // residual is smallest at the scan floor (1-p = 1e-9, A and B of order 1e5). That must be a failed fit.
+    const RBFit floor = fit_rb_decay({2, 10, 30, 80}, {0.991407, 0.989855, 0.987070, 0.978750});
+    CHECK(floor.quality == RBFit::Quality::AtBound);
+    CHECK(!floor.ok() && std::isnan(floor.p) && std::isnan(floor.A));
+    const Emulator full = emulator(line3(), {});
+    const RBResult short_rb = single_qubit_rb(full, 0, {2, 10, 30, 80}, 2, 1);
+    CHECK(!short_rb.fit_ok);
+    CHECK(short_rb.fit_quality == "at_bound" || short_rb.fit_quality == "ill_conditioned");
+    CHECK(std::isnan(short_rb.epc));
+    CHECK(qe_test::throws([&] { (void)single_qubit_rb(full, 0, {2, 10}, 1, 1); }));   // 2 sequences: rejected before simulating
     const Emulator emu = emulator(line3(), {"all"});
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 3, {1, 2}, 2, 1); }));   // no such qubit
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 0, {0, 2}, 2, 1); }));   // length 0

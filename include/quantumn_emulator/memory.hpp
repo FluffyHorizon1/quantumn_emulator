@@ -13,6 +13,7 @@
 
 #include "emulate.hpp"
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -48,6 +49,8 @@ inline std::vector<MemoryPoint> surface_memory(const Chip& chip, const DeviceMod
     for (int R : rounds) {
         // prepare_memory throws std::runtime_error when the chip is not a surface-code layout. That is qpuforge's
         // error, and it is not wrapped.
+        // The same seed is used for every round count, so the points are correlated. That is acceptable for
+        // qpuforge::fit_eps_per_round, and it keeps each point equal to a direct run_memory_frame call at this seed.
         const qpuforge::MemorySetup M = qpuforge::prepare_memory(dev.design(), dev.report(), noise.model, R, basis);
         raw.push_back(qpuforge::run_memory_frame(M, shots, seed));
     }

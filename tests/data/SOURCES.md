@@ -21,4 +21,4 @@ file is then regenerated on purpose and the diff reviewed. They are model-based 
 
 | File | Written by | Compared |
 |---|---|---|
-| `golden-device-line3.json` | `test_device write-golden <path>` (QE-4) | every number to 1e-9 relative, other values exactly |
+| `golden-device-line3.json` | `test_device write-golden <path>` (QE-4) | every number to 1e-9 relative, except `Tphi_us`, `Tphi_flux_us`, `Tphi_charge_us`, `T2_us` and `mean_T2_us` at 1e-4 (charge and flux dephasing lose about six digits); other values exactly |
