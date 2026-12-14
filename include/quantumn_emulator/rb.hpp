@@ -159,9 +159,15 @@ inline std::vector<int> random_clifford_sequence(int m, std::mt19937_64& rng) {
 // A, B and p are not separately identifiable while every x satisfies x*(1-p) << 1: the decay is then a straight
 // line, and any slope can be written as A*(1-p) with A growing as 1-p shrinks. The scan's lower edge (1-p = 1e-9)
 // wins that tie by a tiny residual, with A and B of order 1e5 and a standard error of 0. That is a failed fit, not
-// an error per Clifford. ok() is false for AtBound and IllConditioned, and the parameter fields are NaN.
+// an error per Clifford. ok() is false for AtBound, IllConditioned and Imprecise, and the parameter fields are NaN.
+//
+// Imprecise: the standard error of 1 - p is above a quarter of 1 - p. Lengths that are too short for the decay
+// but not short enough to reach the scan edge can land on a well-conditioned interior minimum with a small A:
+// on a generated 5-qubit line with err_1q 2.2e-4, lengths {2, 10, 30, 80} x 2 sequences gave Ok fits with EPC 2.8x
+// to 11x err_1q for 8 of 12 seeds, every one with a relative standard error of 0.41 or more. Resolved fits in the
+// tests and the report sit at 1-3 %.
 struct RBFit {
-    enum class Quality { Ok, Degenerate, AtBound, IllConditioned };
+    enum class Quality { Ok, Degenerate, AtBound, IllConditioned, Imprecise };
     double A{0}, B{0}, p{1}, A_sem{0}, B_sem{0}, p_sem{0}, rss{0};
     Quality quality{Quality::Ok};
     // y constant to 1e-12 (rounding of a noiseless run) is Degenerate: p = 1, A = 0, nothing to fit, and ok().
@@ -175,12 +181,19 @@ inline const char* rb_fit_quality_name(RBFit::Quality q) {
     case RBFit::Quality::Degenerate: return "degenerate";
     case RBFit::Quality::AtBound: return "at_bound";
     case RBFit::Quality::IllConditioned: return "ill_conditioned";
+    case RBFit::Quality::Imprecise: return "imprecise";
     }
     throw std::logic_error("rb_fit_quality_name: unknown quality");
 }
 
 inline RBFit fit_rb_decay(const std::vector<double>& x, const std::vector<double>& y) {
     if (x.size() != y.size() || x.size() < 4) throw std::invalid_argument("fit_rb_decay: need at least 4 points");
+    {
+        std::vector<double> ux(x);
+        std::sort(ux.begin(), ux.end());
+        if (std::unique(ux.begin(), ux.end()) - ux.begin() < 3)
+            throw std::invalid_argument("fit_rb_decay: need at least 3 distinct lengths for a three-parameter fit");
+    }
     const std::size_t N = x.size();
     RBFit F;
     const auto [ymin, ymax] = std::minmax_element(y.begin(), y.end());
@@ -266,6 +279,7 @@ inline RBFit fit_rb_decay(const std::vector<double>& x, const std::vector<double
     F.A_sem = std::sqrt(std::max(0.0, s2 * C[0]));
     F.B_sem = std::sqrt(std::max(0.0, s2 * C[4]));
     F.p_sem = std::sqrt(std::max(0.0, s2 * C[8]));
+    if (!(F.p_sem <= 0.25 * (1 - F.p))) return reject(RBFit::Quality::Imprecise);
     return F;
 }
 
@@ -301,8 +315,8 @@ struct RBResult {
     double A{0}, B{0}, p{1}, p_sem{0};     // survival = A p^m + B
     double epc{0}, epc_sem{0};             // error per Clifford (1 - p) / 2; NaN when the fit failed
     double mean_pulses_per_clifford{0};    // over the 24 Cliffords of the decomposition used
-    bool fit_ok{false};                    // false: epc is not a result (at_bound or ill_conditioned)
-    std::string fit_quality{"ill_conditioned"};   // ok, degenerate, at_bound, ill_conditioned
+    bool fit_ok{false};                    // false: epc is not a result (at_bound, ill_conditioned or imprecise)
+    std::string fit_quality{"ill_conditioned"};   // ok, degenerate, at_bound, ill_conditioned, imprecise
     std::string backend;
 };
 
@@ -333,6 +347,12 @@ inline RBResult single_qubit_rb(const Emulator& emu, int phys_qubit, std::vector
     // Before any sequence is simulated: the fit needs four points, and a late throw would have wasted the runs.
     if (static_cast<long long>(lengths.size()) * seqs < 4)
         throw std::invalid_argument("single_qubit_rb: need at least 4 sequences in total for the fit");
+    {   // three parameters need three distinct lengths; repeats of one length do not separate A, B and p
+        std::vector<int> u(lengths);
+        std::sort(u.begin(), u.end());
+        if (std::unique(u.begin(), u.end()) - u.begin() < 3)
+            throw std::invalid_argument("single_qubit_rb: need at least 3 distinct sequence lengths for the fit");
+    }
     const int n_phys = int(emu.device().report().q.size());
     if (phys_qubit < 0 || phys_qubit >= n_phys) throw std::invalid_argument("single_qubit_rb: qubit out of range");
     const double t_1q = emu.device().design().t_1q_ns;

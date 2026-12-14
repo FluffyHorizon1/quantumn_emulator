@@ -212,6 +212,32 @@ void test_fit_and_guards() {
     CHECK(short_rb.fit_quality == "at_bound" || short_rb.fit_quality == "ill_conditioned");
     CHECK(std::isnan(short_rb.epc));
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(full, 0, {2, 10}, 1, 1); }));   // 2 sequences: rejected before simulating
+    // Fewer than 3 distinct lengths is rejected before simulating: 10^6 sequences per length would take hours if the
+    // check came after the runs.
+    {
+        std::string msg;
+        try {
+            (void)single_qubit_rb(full, 0, {2, 2, 10, 10}, 1000000, 1);
+        } catch (const std::invalid_argument& e) {
+            msg = e.what();
+        }
+        CHECKF(qe_test::contains(msg, "3 distinct"), "two distinct lengths: message '%s'", msg.c_str());
+        CHECK(qe_test::throws([] { (void)fit_rb_decay({1, 1, 5, 5}, {1, 0.9, 0.8, 0.7}); }));
+    }
+    // Imprecise, on its own: the same short lengths over 12 seeds. Seeds that avoid the scan edge land on an
+    // interior minimum with a small A and an EPC several times err_1q; none may come back ok, and the guard that
+    // catches them must be the precision check (relative standard error of 1 - p above 1/4).
+    {
+        const double err_1q = full.device().report().q[0].err_1q;
+        int imprecise = 0;
+        for (unsigned seed = 1; seed <= 12; ++seed) {
+            const RBResult r = single_qubit_rb(full, 0, {2, 10, 30, 80}, 2, seed);
+            if (r.fit_quality == "imprecise") ++imprecise;
+            CHECKF(!r.fit_ok, "short lengths, seed %u: fit %s with EPC %.3g (err_1q %.3g)", seed, r.fit_quality.c_str(), r.epc, err_1q);
+        }
+        std::printf("short lengths over 12 seeds: %d rejected as imprecise\n", imprecise);
+        CHECK(imprecise >= 1);
+    }
     const Emulator emu = emulator(line3(), {"all"});
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 3, {1, 2}, 2, 1); }));   // no such qubit
     CHECK(qe_test::throws([&] { (void)single_qubit_rb(emu, 0, {0, 2}, 2, 1); }));   // length 0
