@@ -123,6 +123,9 @@ public:
         j.set("chip_wide", cw);
 
         Json qs = Json::array();
+        if (R.q.size() != D.qubits.size())
+            throw std::logic_error("DeviceModel: analyze() returned " + std::to_string(R.q.size()) +
+                                   " qubits for a design of " + std::to_string(D.qubits.size()));
         for (std::size_t i = 0; i < R.q.size(); ++i) {
             const auto& q = R.q[i];
             Json o = Json::object();

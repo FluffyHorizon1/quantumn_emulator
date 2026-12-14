@@ -6,8 +6,9 @@
 //   * random Clifford sequences with the exact inverse, scheduled onto one physical qubit;
 //   * a three-parameter least-squares fit of survival = A p^m + B, with EPC = (1 - p) / 2 and its standard error.
 //
-// Each Clifford is decomposed by qpuforge's own native decomposition (compile_detail::native_1q: virtual RZ and at most
-// two SX/X pulses), and the sequence is scheduled the way qpuforge::compile schedules one qubit: one moment of t_1q_ns
+// Each Clifford is decomposed by qpuforge's own native decomposition (compile_detail::native_1q, an internal symbol:
+// virtual RZ and at most two SX/X pulses). A pin bump has to re-check that symbol; it is not a public header API.
+// The sequence is scheduled the way qpuforge::compile schedules one qubit: one moment of t_1q_ns
 // per physical pulse, virtual RZs riding with the next pulse (zero time, no error). The schedule is built directly
 // because qpuforge::compile merges consecutive single-qubit gates, which would collapse a sequence and its inverse to
 // nothing. Runs use the emulator's backends unchanged. Only the benchmarked qubit is simulated, so the result has no
@@ -79,8 +80,14 @@ inline const Tables& tables() {
 }
 } // namespace rb_detail
 
-inline int clifford_1q_compose(int a, int b) { return rb_detail::tables().mult[a][b]; }   // C_a C_b
-inline int clifford_1q_inverse(int a) { return rb_detail::tables().inv[a]; }
+inline int clifford_1q_compose(int a, int b) {   // C_a C_b
+    if (a < 0 || a >= 24 || b < 0 || b >= 24) throw std::invalid_argument("clifford_1q_compose: index out of range");
+    return rb_detail::tables().mult[a][b];
+}
+inline int clifford_1q_inverse(int a) {
+    if (a < 0 || a >= 24) throw std::invalid_argument("clifford_1q_inverse: index out of range");
+    return rb_detail::tables().inv[a];
+}
 
 // Native ops of one Clifford on physical qubit q, from qpuforge's decomposition.
 inline std::vector<qpuforge::Gate> clifford_1q_native(int index, int q) {
@@ -148,10 +155,29 @@ inline std::vector<int> random_clifford_sequence(int m, std::mt19937_64& rng) {
 // Least squares of y = A p^x + B over (x_i, y_i): for each p the best A, B are linear (closed form), so the residual
 // is minimised over p alone (a log-spaced scan of 1 - p, then golden-section refinement). Standard errors from the
 // Gauss-Newton covariance s^2 (J^T J)^-1 with s^2 = RSS / (N - 3).
+//
+// A, B and p are not separately identifiable while every x satisfies x*(1-p) << 1: the decay is then a straight
+// line, and any slope can be written as A*(1-p) with A growing as 1-p shrinks. The scan's lower edge (1-p = 1e-9)
+// wins that tie by a tiny residual, with A and B of order 1e5 and a standard error of 0. That is a failed fit, not
+// an error per Clifford. ok() is false for AtBound and IllConditioned, and the parameter fields are NaN.
 struct RBFit {
+    enum class Quality { Ok, Degenerate, AtBound, IllConditioned };
     double A{0}, B{0}, p{1}, A_sem{0}, B_sem{0}, p_sem{0}, rss{0};
-    bool degenerate{false};   // y constant to 1e-12 (rounding of a noiseless run): p = 1, A = 0, nothing to fit
+    Quality quality{Quality::Ok};
+    // y constant to 1e-12 (rounding of a noiseless run) is Degenerate: p = 1, A = 0, nothing to fit, and ok().
+    bool degenerate() const { return quality == Quality::Degenerate; }
+    bool ok() const { return quality == Quality::Ok || quality == Quality::Degenerate; }
 };
+
+inline const char* rb_fit_quality_name(RBFit::Quality q) {
+    switch (q) {
+    case RBFit::Quality::Ok: return "ok";
+    case RBFit::Quality::Degenerate: return "degenerate";
+    case RBFit::Quality::AtBound: return "at_bound";
+    case RBFit::Quality::IllConditioned: return "ill_conditioned";
+    }
+    throw std::logic_error("rb_fit_quality_name: unknown quality");
+}
 
 inline RBFit fit_rb_decay(const std::vector<double>& x, const std::vector<double>& y) {
     if (x.size() != y.size() || x.size() < 4) throw std::invalid_argument("fit_rb_decay: need at least 4 points");
@@ -159,10 +185,18 @@ inline RBFit fit_rb_decay(const std::vector<double>& x, const std::vector<double
     RBFit F;
     const auto [ymin, ymax] = std::minmax_element(y.begin(), y.end());
     if (*ymax - *ymin < 1e-12) {   // far below any decay a fit can resolve; above the rounding of long noiseless runs
-        F.degenerate = true;
+        F.quality = RBFit::Quality::Degenerate;
+        F.A = 0;
         F.B = y[0];
+        F.p = 1;
         return F;
     }
+    auto reject = [&](RBFit::Quality q) {
+        F.quality = q;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        F.A = F.B = F.p = F.A_sem = F.B_sem = F.p_sem = nan;
+        return F;
+    };
     auto linear = [&](double p, double& A, double& B) {
         double sx = 0, sy = 0;
         for (std::size_t i = 0; i < N; ++i) { sx += std::pow(p, x[i]); sy += y[i]; }
@@ -200,8 +234,19 @@ inline RBFit fit_rb_decay(const std::vector<double>& x, const std::vector<double
         if (fc < fd) { hi = d; d = c; fd = fc; c = hi - g * (hi - lo); fc = linear(1 - std::pow(10.0, c), A, B); }
         else { lo = c; c = d; fc = fd; d = lo + g * (hi - lo); fd = linear(1 - std::pow(10.0, d), A, B); }
     }
-    F.p = 1 - std::pow(10.0, 0.5 * (lo + hi));
+    const double u = 0.5 * (lo + hi);
+    const double u_step = 8.95 / K;
+    // The first or last few scan cells. Golden section can stop a cell or two inside the edge it started on.
+    // A decay that lives there is not resolved from the edge of the search (1-p about 1e-9, or about 0.9).
+    if (u <= -9.0 + 3.0 * u_step || u >= -0.05 - 3.0 * u_step) {
+        F.rss = linear(1 - std::pow(10.0, u), F.A, F.B);
+        return reject(RBFit::Quality::AtBound);
+    }
+    F.p = 1 - std::pow(10.0, u);
     F.rss = linear(F.p, F.A, F.B);
+    // Survival is a probability: A and B outside this band are the same degeneracy (a huge amplitude hiding a tiny
+    // decay) even when the scan stopped one cell inside the edge.
+    if (!(F.A >= -0.1 && F.A <= 1.1) || !(F.B >= -0.1 && F.B <= 1.1)) return reject(RBFit::Quality::IllConditioned);
     // Covariance: J columns d/dA = p^x, d/dB = 1, d/dp = A x p^(x-1).
     std::vector<double> JtJ(9, 0.0);
     for (std::size_t i = 0; i < N; ++i) {
@@ -209,12 +254,35 @@ inline RBFit fit_rb_decay(const std::vector<double>& x, const std::vector<double
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) JtJ[std::size_t(a * 3 + b)] += j[a] * j[b];
     }
-    const std::vector<double> C = qpuforge::inverse(JtJ, 3);
+    std::vector<double> C;
+    try {
+        C = qpuforge::inverse(JtJ, 3);
+    } catch (const std::exception&) {
+        return reject(RBFit::Quality::IllConditioned);
+    }
+    if (!(C[0] >= 0.0 && C[4] >= 0.0 && C[8] >= 0.0) || !std::isfinite(C[0] + C[4] + C[8]))
+        return reject(RBFit::Quality::IllConditioned);
     const double s2 = F.rss / double(N - 3);
     F.A_sem = std::sqrt(std::max(0.0, s2 * C[0]));
     F.B_sem = std::sqrt(std::max(0.0, s2 * C[4]));
     F.p_sem = std::sqrt(std::max(0.0, s2 * C[8]));
     return F;
+}
+
+// Lengths that reach the curved part of A p^m + B when the error per Clifford is near `error_per_gate`.
+// 1 - p is about 2 * EPC, so the longest length is about 1 / (2 * error_per_gate) and m * (1 - p) is about 1.
+// Shorter than that, the decay is still a straight line and fit_rb_decay reports AtBound instead of an EPC.
+// The result is clamped to [200, 4000]: below 200 a large gate error is already resolved, and above 4000 a
+// smaller error is reported as a failed fit rather than as a fabricated EPC.
+inline std::vector<int> rb_lengths_resolving(double error_per_gate) {
+    const double epc = std::isfinite(error_per_gate) && error_per_gate > 0 ? std::min(0.2, error_per_gate) : 2e-4;
+    const int m_max = std::clamp(static_cast<int>(std::lround(1.0 / (2.0 * epc))), 200, 4000);
+    std::vector<int> lengths;
+    for (int part : {500, 40, 10, 4, 2, 1}) {
+        const int m = std::max(2, m_max / part);
+        if (lengths.empty() || m > lengths.back()) lengths.push_back(m);
+    }
+    return lengths;
 }
 
 // ------------------------------------------------------------------------------------------------ RB
@@ -231,8 +299,10 @@ struct RBResult {
     std::vector<double> survival;          // mean survival per length
     std::vector<double> survival_sem;      // standard error of that mean (over sequences)
     double A{0}, B{0}, p{1}, p_sem{0};     // survival = A p^m + B
-    double epc{0}, epc_sem{0};             // error per Clifford (1 - p) / 2
+    double epc{0}, epc_sem{0};             // error per Clifford (1 - p) / 2; NaN when the fit failed
     double mean_pulses_per_clifford{0};    // over the 24 Cliffords of the decomposition used
+    bool fit_ok{false};                    // false: epc is not a result (at_bound or ill_conditioned)
+    std::string fit_quality{"ill_conditioned"};   // ok, degenerate, at_bound, ill_conditioned
     std::string backend;
 };
 
@@ -260,6 +330,9 @@ inline RBResult single_qubit_rb(const Emulator& emu, int phys_qubit, std::vector
                                 const RBOptions& opt = {}) {
     if (lengths.empty() || seqs < 1) throw std::invalid_argument("single_qubit_rb: need at least one length and one sequence");
     for (int m : lengths) if (m < 1) throw std::invalid_argument("single_qubit_rb: sequence lengths must be >= 1");
+    // Before any sequence is simulated: the fit needs four points, and a late throw would have wasted the runs.
+    if (static_cast<long long>(lengths.size()) * seqs < 4)
+        throw std::invalid_argument("single_qubit_rb: need at least 4 sequences in total for the fit");
     const int n_phys = int(emu.device().report().q.size());
     if (phys_qubit < 0 || phys_qubit >= n_phys) throw std::invalid_argument("single_qubit_rb: qubit out of range");
     const double t_1q = emu.device().design().t_1q_ns;
@@ -288,15 +361,18 @@ inline RBResult single_qubit_rb(const Emulator& emu, int phys_qubit, std::vector
         const double var = seqs > 1 ? std::max(0.0, (s2 - seqs * mean * mean) / (seqs - 1)) : 0.0;   // sample variance
         R.survival_sem.push_back(std::sqrt(var / seqs));
     }
-    if (xs.size() >= 4) {
-        const RBFit F = fit_rb_decay(xs, ys);
-        R.A = F.A;
-        R.B = F.B;
-        R.p = F.p;
-        R.p_sem = F.p_sem;
-    } else {
-        throw std::invalid_argument("single_qubit_rb: need at least 4 sequences in total for the fit");
+    const RBFit F = fit_rb_decay(xs, ys);
+    R.fit_ok = F.ok();
+    R.fit_quality = rb_fit_quality_name(F.quality);
+    if (!F.ok()) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        R.A = R.B = R.p = R.p_sem = R.epc = R.epc_sem = nan;
+        return R;
     }
+    R.A = F.A;
+    R.B = F.B;
+    R.p = F.p;
+    R.p_sem = F.p_sem;
     R.epc = (1 - R.p) / 2;
     R.epc_sem = R.p_sem / 2;
     return R;

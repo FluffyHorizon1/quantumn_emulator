@@ -19,7 +19,12 @@ jobs:
   asan-ubsan:
     name: asan-ubsan
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # device_pulse_level_cz has an 1800s ctest timeout and memory_statevector
+    # has been measured above 1000s. 45 minutes is below that sum. 120 leaves
+    # room for both on a slow runner. This workflow had not been dispatched
+    # when that measurement was taken; the figure is an upper bound from a
+    # loaded machine, not a GitHub-hosted timing.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,3 +62,30 @@ jobs:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --output-on-failure --timeout 600
+
+  # A scheduled failure is easy to miss. File one open issue, and comment on it
+  # if a later night fails again.
+  notify-failure:
+    name: notify on failure
+    needs: asan-ubsan
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          title="Nightly sanitizer workflow failed"
+          body="The ASan/UBSan workflow failed on ${GITHUB_SHA}.
+          ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title ${title}" --json number --jq '.[0].number')"
+          if [ -n "$existing" ] && [ "$existing" != "null" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

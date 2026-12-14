@@ -211,7 +211,16 @@ jobs:
                   raise SystemExit(f"{path} atomforge pin does not match CMakeLists.txt")
               if doc["pins"]["qpuforge"]["commit"] != qpuforge:
                   raise SystemExit(f"{path} qpuforge pin does not match CMakeLists.txt")
-              print(f"{path}: pins and banner ok")
+              rb = doc["benchmarks"]["rb1q"]
+              if rb.get("fit") != "ok":
+                  raise SystemExit(f"{path} rb1q fit is {rb.get('fit')!r}")
+              epc = rb["epc"]
+              err = doc["device"]["qubits"][0]["error_1q"]
+              if not (0.5 * err <= epc <= 2.0 * err):
+                  raise SystemExit(
+                      f"{path} rb1q epc {epc} is outside [0.5, 2] x error_1q {err}"
+                  )
+              print(f"{path}: pins, banner and rb1q epc {epc:.3e} ok")
           PY
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -223,14 +232,20 @@ jobs:
 
   # One check a ruleset can require. It needs every job above: the compiler
   # matrix (gcc and clang, each with and without -Werror), gitleaks,
-  # osv-scanner, and the end-to-end report. `if: always()` makes this job run
-  # and fail, rather than be skipped, when a job it needs fails, is cancelled,
-  # or is skipped. Making this check required is a repository ruleset change
-  # for the owner.
+  # osv-scanner, and the end-to-end report.
+  # `if: ${{ !cancelled() }}` runs this job unless the whole workflow run was
+  # cancelled, for example a superseded pull request cancelled by the
+  # concurrency group. A needed job that times out or is stopped is itself
+  # cancelled, but the run is not, so this job still runs. The step fails
+  # unless every needed result is success, including when that result is
+  # cancelled or skipped. Skipped is not an expected result for these jobs.
+  # A skipped required check counts as passing, so this job must not be
+  # skipped in those cases. Making this check required is a repository
+  # ruleset change for the owner.
   ci-pass:
     name: ci-pass
     needs: [build-and-test, gitleaks, osv-scanner, e2e]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -251,6 +266,8 @@ jobs:
               "osv-scanner": os.environ["OSV_SCANNER"],
               "e2e": os.environ["E2E"],
           }
+          # success is the only passing result. cancelled covers a timeout or a
+          # stopped job. skipped is not a legitimate result for these jobs.
           failed = [
               f"{name}={result}"
               for name, result in jobs.items()

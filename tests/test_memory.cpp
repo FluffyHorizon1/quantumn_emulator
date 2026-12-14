@@ -92,6 +92,11 @@ void test_guards() {
     const Chip other = Chip::from_design(line3());
     const DeviceModel dev_other = DeviceModel::build(other);
     CHECK(qe_test::throws([&] { (void)surface_memory(b.chip, dev_other, b.noise, {1}, 4, 1); }));
+    // A NoiseSpec built for another chip, with this chip's DeviceModel.
+    const NoiseSpec noise_other = NoiseSpec::from(other, dev_other);
+    std::string msg;
+    CHECK(qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, noise_other, {1}, 4, 1); }, &msg));
+    CHECK(qe_test::contains(msg, "NoiseSpec was made for another chip"));
 }
 
 // d=3, one round, few shots: the Pauli frame and qpuforge's state-vector memory agree within 4 combined SEM.

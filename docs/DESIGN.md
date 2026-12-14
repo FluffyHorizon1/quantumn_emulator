@@ -170,6 +170,7 @@ model agrees with a device.
 | Device parameters | dielectric decay rate = 2πf/Q; 1/T1 = decay rate + Purcell rate; Josephson energy proportional to the gap at fixed junction resistance | 1e-12 relative: same formulas, different association order. |
 | Materials plumbing | a file whose values are all `null` changes nothing (bit-identical chip JSON); an `assumed` file changes exactly the fields reported as applied | exact |
 | Randomized benchmarking | control-only noise: error per Clifford against the analytic value from qpuforge's single-qubit error model and the known mean pulse count | within 3 standard errors of the fit **and** 10 % relative. The 10 % allows for the zero-duration virtual-Z and Clifford-composition model; the constant is to be derived and documented in the test. |
+| Randomized benchmarking, full noise | EPC against the device's per-gate `err_1q` (about 2e-4 on the generated line) | within [0.5, 2] × `err_1q`. Sequence lengths have to reach the curved part of the decay; a fit that sits on the scan floor is a failure, not an EPC. |
 | Surface-code memory | no noise gives zero logical errors; Pauli-frame model versus qpuforge's state-vector check at distance 3 | exact for the first; 4·combined SEM for the second |
 | Determinism | same seed gives identical counts at 1 and N OpenMP threads | exact: each trajectory is seeded from (seed, index) |
 
@@ -190,7 +191,8 @@ banner and a short denylist of identifier words in the docs.
    substrates, so the materials stage is plumbing with assumed numbers until
    upstream physics exists.
 2. qpuforge does not declare a stable public API; we pin by commit and test the
-   pins.
+   pins. Bumping the qpuforge pin must re-check `qpuforge::compile_detail::native_1q`:
+   single-qubit RB calls that internal symbol for each Clifford's native decomposition.
 3. Consuming qpuforge through `add_subdirectory` would pull in its executables and
    tests, so we use headers only.
 4. Pulse-level CZ calibration cost on a 17-qubit chip has not been measured, so it

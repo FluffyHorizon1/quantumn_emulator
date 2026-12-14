@@ -6,6 +6,7 @@
 #pragma once
 
 #include "memory.hpp"
+#include "rb.hpp"
 
 #include <algorithm>
 #include <string>
@@ -62,7 +63,7 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
     Json j = Json::object();
     j.set("schema", "quantumn_emulator.report.v0");
     j.set("banner", kBanner);
-    j.set("seed", int(opt.seed));
+    j.set("seed", static_cast<double>(opt.seed));   // every unsigned value, not a narrowed int (which writes UINT_MAX as -1)
     j.set("pins", pins_json());
     j.set("provenance", chip.provenance_json());
     Json mat = Json::object();
@@ -95,15 +96,27 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
     if (opt.rb1q) {
         RBOptions rbopt;
         rbopt.backend = Backend::Density;
-        const RBResult rb = single_qubit_rb(emu, 0, {2, 10, 30, 80}, 2, opt.seed, rbopt);
+        // Lengths come from this qubit's gate error. A fixed short set ({2,10,30,80}) leaves the decay in its
+        // linear regime, and the fit then sits on its bound and would report an EPC of about 5e-10.
+        const double err_1q = dev.report().q.empty() ? 0.0 : dev.report().q[0].err_1q;
+        const RBResult rb = single_qubit_rb(emu, 0, rb_lengths_resolving(err_1q), 8, opt.seed, rbopt);
         Json r = Json::object();
         r.set("phys_qubit", rb.phys_qubit);
-        r.set("epc", rb.epc);
-        r.set("epc_sem", rb.epc_sem);
-        r.set("A", rb.A);
-        r.set("B", rb.B);
-        r.set("p", rb.p);
+        r.set("fit", rb.fit_quality);
         r.set("backend", rb.backend);
+        if (rb.fit_ok) {
+            r.set("epc", rb.epc);
+            r.set("epc_sem", rb.epc_sem);
+            r.set("A", rb.A);
+            r.set("B", rb.B);
+            r.set("p", rb.p);
+        } else {
+            r.set("epc", Json());
+            r.set("epc_sem", Json());
+            r.set("A", Json());
+            r.set("B", Json());
+            r.set("p", Json());
+        }
         benches.set("rb1q", r);
     }
     if (opt.memory) {

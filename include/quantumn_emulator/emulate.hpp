@@ -127,7 +127,8 @@ struct RhoCheck {
 };
 
 // Eigenvalues come from qpuforge::sym_eigen on the real embedding [[Re, -Im], [Im, Re]] of the Hermitian part of rho:
-// a 2N x 2N real symmetric matrix whose spectrum is that of rho with every eigenvalue doubled. sym_eigen is a cyclic
+// a 2N x 2N real symmetric matrix whose spectrum is that of rho with each eigenvalue appearing twice (doubled
+// multiplicity). sym_eigen is a cyclic
 // Jacobi solver, O((2N)^3) per sweep: about 2 s at 7 active qubits and a minute at 8, so in practice this check is for
 // up to about 8 qubits (a diagonal rho is immediate at any size).
 inline RhoCheck check_density(const qpuforge::DensityMatrix& rho) {
@@ -247,7 +248,10 @@ public:
     qpuforge::StateVector ideal_state(const Schedule& S) const {
         check_schedule(S.prog);
         const int n = int(S.prog.active.size());
-        if (n > 28) throw std::runtime_error("Emulator: too many active qubits for the state-vector backend");
+        // EmulatedChip stops at 24. 28 active qubits is a 4 GiB state vector (16 bytes per amplitude).
+        if (n > 24)
+            throw std::runtime_error("Emulator: the state-vector backend is limited to 24 active qubits (this schedule has " +
+                                     std::to_string(n) + ")");
         std::mt19937_64 rng(1);
         qpuforge::StateVector psi(n);
         qpuforge::execute(psi, S.prog, qpuforge::sim_index(S.prog), noise_.model, false, rng);
@@ -261,10 +265,19 @@ private:
         if (P.n_phys != graph_.n) throw std::invalid_argument("Emulator: the schedule is for a chip of another size");
         for (int q : P.active)
             if (q < 0 || q >= graph_.n) throw std::invalid_argument("Emulator: the schedule's active qubits are not on the chip");
+        auto active = [&](int q) { return std::find(P.active.begin(), P.active.end(), q) != P.active.end(); };
         for (const auto& m : P.moments)
-            for (const auto& g : m.ops)
+            for (const auto& g : m.ops) {
+                // qpuforge::execute indexes sim_index(), which is -1 for a qubit that is not active.
+                for (int q : g.q)
+                    if (!active(q))
+                        throw std::invalid_argument("Emulator: the schedule has an op on a qubit that is not active");
                 if (g.op == qpuforge::Op::CZ && (g.q.size() != 2 || !graph_.adjacent(g.q[0], g.q[1])))
                     throw std::invalid_argument("Emulator: the schedule has a CZ on a pair without a coupler on this chip");
+            }
+        for (const auto& meas : P.measures)
+            if (!active(meas.first))
+                throw std::invalid_argument("Emulator: the schedule measures a qubit that is not active");
     }
 
     Chip chip_;

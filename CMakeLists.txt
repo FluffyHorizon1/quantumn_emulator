@@ -20,6 +20,8 @@ option(QUANTUMN_EMULATOR_SLOW_TESTS "Also register the tests labelled slow" OFF)
 include(FetchContent)
 set(QUANTUMN_EMULATOR_ATOMFORGE_COMMIT 2b5be7a9013592d5c0cda67aa1a3468697b66d1c)
 set(QUANTUMN_EMULATOR_QPUFORGE_COMMIT  e4f82d4fa6e16313e31e42bd2b7b79867645991f)
+# Pin-bump checklist: single-qubit RB calls qpuforge::compile_detail::native_1q, an internal symbol.
+# Re-run the rb test after changing this pin.
 FetchContent_Declare(atomforge
   GIT_REPOSITORY https://github.com/FluffyHorizon1/atomforge.git
   GIT_TAG        ${QUANTUMN_EMULATOR_ATOMFORGE_COMMIT}
