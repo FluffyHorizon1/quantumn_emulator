@@ -7,6 +7,8 @@
 #include "qe_test.hpp"
 
 #include <cmath>
+#include <cstdint>
+#include <initializer_list>
 
 using namespace quantumn_emulator;
 
@@ -216,7 +218,7 @@ void test_fit_and_guards() {
     // single_qubit_rb text: fit_rb_decay throws its own "3 distinct" line only after the sequences, and
     // 4e6 of them took about 47 s at -O1. rb_sequences_simulated stays 0 when the up-front check fires.
     {
-        rb_sequences_simulated = 0;
+        rb_sequences_simulated.store(0, std::memory_order_relaxed);
         std::string msg;
         try {
             (void)single_qubit_rb(full, 0, {2, 2, 10, 10}, 1000000, 1);
@@ -225,8 +227,9 @@ void test_fit_and_guards() {
         }
         CHECKF(msg == "single_qubit_rb: need at least 3 distinct sequence lengths before any sequence is simulated",
                "two distinct lengths: message '%s'", msg.c_str());
-        CHECKF(rb_sequences_simulated == 0, "sequences simulated before rejection: %llu",
-               static_cast<unsigned long long>(rb_sequences_simulated));
+        const auto simulated = rb_sequences_simulated.load(std::memory_order_relaxed);
+        CHECKF(simulated == 0, "sequences simulated before rejection: %llu",
+               static_cast<unsigned long long>(simulated));
         CHECK(qe_test::throws([] { (void)fit_rb_decay({1, 1, 5, 5}, {1, 0.9, 0.8, 0.7}); }));
     }
     // Exactly a quarter stays ok. The next double below stays ok; the next double above is imprecise.
@@ -234,6 +237,14 @@ void test_fit_and_guards() {
     CHECK(!is_imprecise(0.25));
     CHECK(!is_imprecise(std::nextafter(0.25, 0.0)));
     CHECK(is_imprecise(std::nextafter(0.25, 1.0)));
+    // NaN and +Inf fail `rel_sem <= 0.25`, so both are imprecise. -Inf passes that comparison.
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        CHECK(is_imprecise(nan));
+        CHECK(is_imprecise(inf));
+        CHECK(!is_imprecise(-inf));
+    }
     // The same cut on a fixed decay plus a fixed noise pattern. sigma 0.04014 leaves p_sem/(1-p) near 0.175
     // (ok, inside 0.15-0.20); sigma 0.07455 leaves it near 0.325 (imprecise, inside 0.30-0.35).
     {
@@ -293,11 +304,79 @@ void test_fit_and_guards() {
     CHECK(S.prog.measures.size() == 1 && S.prog.measures[0].first == 2);
 }
 
+// Each series below is rejected by one fit guard. Taking that guard out (and leaving the others) makes the
+// fit come back ok, on gcc and on clang. The guards stay in the fitter.
+void test_guard_scan_edge() {
+    // p = 0.05 is past the fast end of the scan (about 0.11). The edge point has A and B near 0.22 and 0.50,
+    // inside [-0.1, 1.1], so the amplitude guard would accept it.
+    std::vector<double> x, y;
+    for (int m : {1, 2, 3, 4, 8, 16}) {
+        x.push_back(m);
+        y.push_back(0.48 * std::pow(0.05, m) + 0.50);
+    }
+    const RBFit f = fit_rb_decay(x, y);
+    CHECK(f.quality == RBFit::Quality::AtBound);
+    CHECK(!f.ok() && std::isnan(f.p) && std::isnan(f.A) && std::isnan(f.B));
+}
+
+void test_guard_unphysical_amplitude() {
+    // Exact curves whose optimum is interior. One has A = 1.5 and one has B = -0.2, each outside [-0.1, 1.1].
+    // The covariance of either curve is finite, with a non-negative diagonal.
+    auto series = [](std::initializer_list<int> ms, double A, double B, double p) {
+        std::vector<double> x, y;
+        for (int m : ms) {
+            x.push_back(m);
+            y.push_back(A * std::pow(p, m) + B);
+        }
+        return fit_rb_decay(x, y);
+    };
+    const auto lengths = {1, 5, 20, 60, 150, 300};
+    const RBFit a = series(lengths, 1.5, 0.2, 0.99);
+    CHECK(a.quality == RBFit::Quality::IllConditioned);
+    CHECK(!a.ok() && std::isnan(a.A) && std::isnan(a.B) && std::isnan(a.p));
+    const RBFit b = series(lengths, 0.4, -0.2, 0.98);
+    CHECK(b.quality == RBFit::Quality::IllConditioned);
+    CHECK(!b.ok() && std::isnan(b.A) && std::isnan(b.B) && std::isnan(b.p));
+}
+
+void test_guard_bad_covariance() {
+    // Lengths 100 to 400 sit on the floor of p = 0.8 (p^m under 1e-10). Fitted A and B stay inside [-0.1, 1.1]
+    // and p stays near 0.8, inside the scan. The Gauss-Newton inverse has a negative diagonal.
+    std::vector<double> x, y;
+    for (int m : {100, 200, 300, 400}) {
+        x.push_back(m);
+        y.push_back(0.05 * std::pow(0.8, m));
+    }
+    const RBFit f = fit_rb_decay(x, y);
+    CHECK(f.quality == RBFit::Quality::IllConditioned);
+    CHECK(!f.ok() && std::isnan(f.p) && std::isnan(f.A) && std::isnan(f.B));
+}
+
+// A completed run counts every sequence. The rejection path above leaves the counter at zero.
+void test_sequence_counter() {
+    const Emulator emu = emulator(line3(), {"all"});
+    const std::vector<int> lengths{1, 2, 4, 8};
+    const int seqs = 2;
+    rb_sequences_simulated.store(0, std::memory_order_relaxed);
+    const RBResult r = single_qubit_rb(emu, 1, lengths, seqs, 11);
+    const std::uint64_t n = rb_sequences_simulated.load(std::memory_order_relaxed);
+    const std::uint64_t expect = static_cast<std::uint64_t>(lengths.size()) * static_cast<std::uint64_t>(seqs);
+    CHECK(r.fit_ok && r.fit_quality == "degenerate");
+    CHECKF(n == expect, "sequences simulated %llu, expected %llu", static_cast<unsigned long long>(n),
+           static_cast<unsigned long long>(expect));
+    (void)single_qubit_rb(emu, 1, lengths, seqs, 12);
+    CHECK(rb_sequences_simulated.load(std::memory_order_relaxed) == n + expect);
+}
+
 } // namespace
 
 int main() {
     test_table();
     test_fit_and_guards();
+    test_guard_scan_edge();
+    test_guard_unphysical_amplitude();
+    test_guard_bad_covariance();
+    test_sequence_counter();
     test_noiseless();
     test_readout_only();
     test_control_only();

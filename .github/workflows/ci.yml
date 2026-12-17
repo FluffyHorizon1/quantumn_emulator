@@ -233,15 +233,23 @@ jobs:
   # One check a ruleset can require. It needs every job above: the compiler
   # matrix (gcc and clang, each with and without -Werror), gitleaks,
   # osv-scanner, and the end-to-end report.
+  #
   # `if: ${{ !cancelled() }}` runs this job unless the whole workflow run was
-  # cancelled, for example a superseded pull request cancelled by the
-  # concurrency group. A needed job that times out or is stopped is itself
-  # cancelled, but the run is not, so this job still runs. The step fails
-  # unless every needed result is success, including when that result is
-  # cancelled or skipped. Skipped is not an expected result for these jobs.
-  # A skipped required check counts as passing, so this job must not be
-  # skipped in those cases. Making this check required is a repository
-  # ruleset change for the owner.
+  # cancelled. That happens in two ways: the concurrency group cancels a
+  # superseded pull-request run, and someone cancels the run by hand (the
+  # Actions "Cancel workflow" button, or an API cancel of the run). In both
+  # cases `cancelled()` is true, so this job is skipped and posts neither
+  # success nor failure. A cancelled run is not a green ci-pass. This
+  # workflow does not change repository rules. A skipped required check
+  # counts as passing, so a ruleset that requires only ci-pass does not fail
+  # the pull request on that skip. Making a manual cancel block the merge
+  # would be a ruleset change for the owner.
+  #
+  # A needed job that times out or is stopped is itself cancelled, but the
+  # run is not, so this job still runs. The step fails unless every needed
+  # result is success, including when that result is cancelled or skipped.
+  # Skipped is not an expected result for these jobs. A skipped required
+  # check counts as passing, so this job must not be skipped in those cases.
   ci-pass:
     name: ci-pass
     needs: [build-and-test, gitleaks, osv-scanner, e2e]

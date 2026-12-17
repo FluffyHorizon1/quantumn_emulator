@@ -18,6 +18,7 @@
 #include "emulate.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -352,7 +353,8 @@ inline double rb_survival(const Emulator& emu, const Schedule& S, const RBOption
 }
 
 // How many sequences single_qubit_rb has simulated. A rejection before any run leaves this unchanged.
-inline std::uint64_t rb_sequences_simulated = 0;
+// Atomic so two threads can each run RB without a data race on the count. The count does not order the runs.
+inline std::atomic<std::uint64_t> rb_sequences_simulated{0};
 
 inline RBResult single_qubit_rb(const Emulator& emu, int phys_qubit, std::vector<int> lengths, int seqs, unsigned seed,
                                 const RBOptions& opt = {}) {
@@ -387,7 +389,7 @@ inline RBResult single_qubit_rb(const Emulator& emu, int phys_qubit, std::vector
             std::mt19937_64 rng(std::uint64_t(seed) * 1000003ULL + std::uint64_t(lengths[li]) * 7919ULL + std::uint64_t(k) * 104729ULL + 3ULL);
             const std::vector<int> seq = random_clifford_sequence(lengths[li], rng);
             const Schedule S = clifford_sequence_schedule(seq, phys_qubit, n_phys, t_1q);
-            ++rb_sequences_simulated;
+            rb_sequences_simulated.fetch_add(1, std::memory_order_relaxed);
             const double v = rb_survival(emu, S, opt, unsigned(rng()));
             xs.push_back(lengths[li]);
             ys.push_back(v);
