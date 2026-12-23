@@ -98,6 +98,15 @@ else()
   endif()
 endif()
 
+# --- The command-line tool (QE-9): quantumn_emulator run ... -> report.json -----------------------
+option(QUANTUMN_EMULATOR_BUILD_CLI "Build the quantumn_emulator command-line tool" ON)
+if(QUANTUMN_EMULATOR_BUILD_CLI)
+  add_executable(quantumn_emulator_cli apps/quantumn_emulator.cpp)
+  set_target_properties(quantumn_emulator_cli PROPERTIES OUTPUT_NAME quantumn_emulator)
+  target_link_libraries(quantumn_emulator_cli PRIVATE quantumn_emulator)
+  target_compile_options(quantumn_emulator_cli PRIVATE ${QUANTUMN_EMULATOR_COMPILE_OPTIONS})
+endif()
+
 enable_testing()
 if(QUANTUMN_EMULATOR_BUILD_TESTS)
   add_executable(test_quantumn_emulator tests/test_smoke.cpp)
@@ -162,4 +171,29 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   # QE-7: single-qubit Clifford randomized benchmarking
   qe_add_test_exe(test_rb)
   qe_add_ctest(rb test_rb)
+
+  # QE-8: surface-code memory over qpuforge QEC
+  qe_add_test_exe(test_memory)
+  qe_add_ctest(memory test_memory)
+  qe_add_slow_ctest(memory_frame_vs_statevector test_memory slow)
+
+  # QE-9: report.json, the CLI and the dielectric-Q sweep
+  qe_add_test_exe(test_report)
+  qe_add_ctest(report test_report)
+  if(QUANTUMN_EMULATOR_BUILD_CLI)
+    # The installed tool itself: exit status and messages of the guards, and an end-to-end report.
+    set(_cli_check ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:quantumn_emulator_cli>)
+    add_test(NAME cli_usage COMMAND ${_cli_check} -DEXPECT_RC=2 "-DEXPECT_ERR=usage:"
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_expect.cmake)
+    add_test(NAME cli_unknown_option COMMAND ${_cli_check} "-DARGS=run|--preset|line5|--frobnicate" -DEXPECT_RC=2
+             "-DEXPECT_ERR=unknown option '--frobnicate'" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_expect.cmake)
+    add_test(NAME cli_missing_file COMMAND ${_cli_check} "-DARGS=run|--chip|${QE_TEST_TMPDIR}/no-such-chip.json" -DEXPECT_RC=1
+             "-DEXPECT_ERR=cannot open" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_expect.cmake)
+    add_test(NAME cli_line5 COMMAND ${_cli_check}
+             "-DARGS=run|--preset|line5|--materials|${CMAKE_CURRENT_SOURCE_DIR}/tests/data/materials-contract-CuAu.json|--out|${QE_TEST_TMPDIR}/cli-report-line5.json"
+             -DEXPECT_RC=0 "-DEXPECT_ERR=0 applied" "-DOUT_FILE=${QE_TEST_TMPDIR}/cli-report-line5.json"
+             "-DOUT_CONTAINS=model-based estimate, not a measurement|${QUANTUMN_EMULATOR_ATOMFORGE_COMMIT}|${QUANTUMN_EMULATOR_QPUFORGE_COMMIT}|0 applied, 3 skipped"
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_expect.cmake)
+    set_tests_properties(cli_usage cli_unknown_option cli_missing_file cli_line5 PROPERTIES LABELS "unit;cli" TIMEOUT 300)
+  endif()
 endif()

@@ -63,3 +63,69 @@ jobs:
       - name: Test
         working-directory: build
         run: ctest --output-on-failure --timeout 600
+
+  # End-to-end MVP run (QE-10): the CLI from preset chips to report.json, checked and kept as an artifact.
+  e2e:
+    name: e2e report (line5, gen0_surface17)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        run: |
+          # Same apt workaround as build-and-test (intermittent 403 from packages.microsoft.com).
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list \
+            /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+          ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get -o Acquire::Retries=5 update; then ok=1; break; fi
+            echo "apt-get update failed (attempt $attempt); retrying..."
+            sleep $((attempt * 4))
+          done
+          if [ "$ok" != 1 ]; then echo "apt-get update failed after retries" >&2; exit 100; fi
+          sudo apt-get -o Acquire::Retries=5 install -y cmake ninja-build g++
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++ \
+            -DQUANTUMN_EMULATOR_BUILD_TESTS=OFF
+
+      - name: Build the CLI
+        run: cmake --build build --target quantumn_emulator_cli --parallel
+
+      - name: Run on the 5-qubit line
+        run: |
+          mkdir -p reports
+          build/quantumn_emulator run --preset line5 --bench ghz,rb1q --seed 1234 --out reports/report-line5.json
+
+      - name: Run on gen0_surface17
+        run: |
+          build/quantumn_emulator run --preset gen0_surface17 --bench ghz,rb1q,memory --seed 1234 \
+            --out reports/report-gen0_surface17.json
+
+      - name: Check the reports (both pins and the banner)
+        run: |
+          set -euo pipefail
+          af=$(sed -n 's/^set(QUANTUMN_EMULATOR_ATOMFORGE_COMMIT[[:space:]]*\([0-9a-f]\{40\}\)).*/\1/p' CMakeLists.txt)
+          qf=$(sed -n 's/^set(QUANTUMN_EMULATOR_QPUFORGE_COMMIT[[:space:]]*\([0-9a-f]\{40\}\)).*/\1/p' CMakeLists.txt)
+          if [ -z "$af" ] || [ -z "$qf" ]; then echo "could not read the pins from CMakeLists.txt" >&2; exit 1; fi
+          for f in reports/report-line5.json reports/report-gen0_surface17.json; do
+            test -s "$f" || { echo "$f is missing or empty" >&2; exit 1; }
+            grep -qF "model-based estimate, not a measurement" "$f" || { echo "$f: banner missing" >&2; exit 1; }
+            grep -qF "$af" "$f" || { echo "$f: atomforge pin $af missing" >&2; exit 1; }
+            grep -qF "$qf" "$f" || { echo "$f: qpuforge pin $qf missing" >&2; exit 1; }
+            echo "$f: banner, atomforge $af, qpuforge $qf"
+          done
+
+      - name: Upload report.json
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: report-json
+          path: reports/
+          if-no-files-found: error

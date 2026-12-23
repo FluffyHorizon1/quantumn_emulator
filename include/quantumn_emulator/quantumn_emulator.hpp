@@ -6,3 +6,6 @@
 #include "emulate.hpp"
 #include "schedules.hpp"
 #include "rb.hpp"
+#include "memory.hpp"
+#include "report.hpp"
+#include "cli.hpp"

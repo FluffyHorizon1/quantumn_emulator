@@ -104,6 +104,20 @@ struct NoiseSpec {
     }
 };
 
+namespace emulate_detail {
+// A NoiseSpec made by NoiseSpec::from must be for this device's design; one set by hand must at least have a value per
+// qubit (qpuforge indexes the per-qubit vectors without checking).
+inline void require_matching_noise(const NoiseSpec& noise, const DeviceModel& dev, const char* who) {
+    if (!noise.design_sha256.empty() && noise.design_sha256 != design_hash(dev.design()))
+        throw std::invalid_argument(std::string(who) + ": the NoiseSpec was made for another chip, or for other materials values");
+    const std::size_t n = dev.report().q.size();
+    const auto& m = noise.model;
+    if (m.T1_ns.size() != n || m.Tphi_ns.size() != n || m.p_thermal.size() != n || m.P1_init.size() != n || m.ro01.size() != n ||
+        m.ro10.size() != n)
+        throw std::invalid_argument(std::string(who) + ": the NoiseSpec does not match the chip's qubit count");
+}
+} // namespace emulate_detail
+
 // ------------------------------------------------------------------------------------------------ schedules
 // A compiled program: native ops in timed moments on the chip's physical qubits. Idle periods are empty moments with
 // a duration (qpuforge circuits have no delay operation).
@@ -178,13 +192,7 @@ class Emulator {
 public:
     Emulator(Chip chip, DeviceModel dev, NoiseSpec noise) : chip_(std::move(chip)), dev_(std::move(dev)), noise_(std::move(noise)) {
         emulate_detail::require_same_chip(chip_, dev_, "Emulator");
-        if (!noise_.design_sha256.empty() && noise_.design_sha256 != emulate_detail::design_hash(dev_.design()))
-            throw std::invalid_argument("Emulator: the NoiseSpec was made for another chip, or for other materials values");
-        const std::size_t n = dev_.report().q.size();
-        const auto& m = noise_.model;
-        if (m.T1_ns.size() != n || m.Tphi_ns.size() != n || m.p_thermal.size() != n || m.P1_init.size() != n || m.ro01.size() != n ||
-            m.ro10.size() != n)
-            throw std::invalid_argument("Emulator: the NoiseSpec does not match the chip's qubit count");
+        emulate_detail::require_matching_noise(noise_, dev_, "Emulator");
         graph_ = qpuforge::chip_graph(dev_.design(), dev_.report());
     }
 

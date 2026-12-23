@@ -22,3 +22,4 @@ file is then regenerated on purpose and the diff reviewed. They are model-based 
 | File | Written by | Compared |
 |---|---|---|
 | `golden-device-line3.json` | `test_device write-golden <path>` (QE-4) | every number to 1e-9 relative, other values exactly |
+| `golden-report-line5.json` | `test_report write-golden <path>` (QE-9) | key structure; benchmark values within 4 standard errors; other numbers to 1e-9 relative |

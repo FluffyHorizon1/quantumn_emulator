@@ -1,0 +1,35 @@
+# Run the quantumn_emulator CLI and check its exit status and output (QE-9).
+#   cmake -DEXE=<cli> -DARGS="run|--preset|line5" -DEXPECT_RC=<0|1|2> [-DEXPECT_ERR=<regex>] [-DOUT_FILE=<path>]
+#         [-DOUT_CONTAINS="<text>|<text>..."] -P tests/cli_expect.cmake
+# ARGS and OUT_CONTAINS separate their items with '|' (a ';' would be split by add_test).
+# Fails unless the exit status is EXPECT_RC, the error stream matches EXPECT_ERR (when given), and, when OUT_FILE is
+# given, that file exists and contains every OUT_CONTAINS string.
+cmake_minimum_required(VERSION 3.18)
+if(NOT EXE OR NOT DEFINED EXPECT_RC)
+  message(FATAL_ERROR "cli_expect: pass -DEXE=<cli> and -DEXPECT_RC=<status>")
+endif()
+string(REPLACE "|" ";" ARGS "${ARGS}")
+string(REPLACE "|" ";" OUT_CONTAINS "${OUT_CONTAINS}")
+if(OUT_FILE)
+  file(REMOVE "${OUT_FILE}")
+endif()
+execute_process(COMMAND "${EXE}" ${ARGS} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc STREQUAL "${EXPECT_RC}")
+  message(FATAL_ERROR "cli_expect: exit status ${rc}, expected ${EXPECT_RC}\nstderr:\n${err}")
+endif()
+if(EXPECT_ERR AND NOT err MATCHES "${EXPECT_ERR}")
+  message(FATAL_ERROR "cli_expect: the error stream does not match '${EXPECT_ERR}':\n${err}")
+endif()
+if(OUT_FILE)
+  if(NOT EXISTS "${OUT_FILE}")
+    message(FATAL_ERROR "cli_expect: ${OUT_FILE} was not written")
+  endif()
+  file(READ "${OUT_FILE}" report)
+  foreach(s IN LISTS OUT_CONTAINS)
+    string(FIND "${report}" "${s}" pos)
+    if(pos EQUAL -1)
+      message(FATAL_ERROR "cli_expect: '${s}' not found in ${OUT_FILE}")
+    endif()
+  endforeach()
+endif()
+message(STATUS "cli_expect: ok (exit ${rc})")
