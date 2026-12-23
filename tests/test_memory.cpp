@@ -97,6 +97,15 @@ void test_guards() {
     std::string msg;
     CHECK(qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, noise_other, {1}, 4, 1); }, &msg));
     CHECK(qe_test::contains(msg, "NoiseSpec was made for another chip"));
+    // A NoiseModel set by hand has no design hash. With another chip's per-qubit vectors it is refused: qpuforge
+    // would read them past their end (heap-buffer-overflow in qpuforge::build_frame_program under ASan).
+    NoiseSpec hand;
+    hand.model = noise_other.model;
+    CHECK(hand.design_sha256.empty() && hand.model.T1_ns.size() == 3 && b.dev.report().q.size() == 17);
+    std::string hand_msg;
+    CHECKF(qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, hand, {1}, 4, 1); }, &hand_msg),
+           "a hand-set NoiseSpec for %zu qubits was accepted on a chip of %zu", hand.model.T1_ns.size(), b.dev.report().q.size());
+    CHECKF(qe_test::contains(hand_msg, "qubit count"), "message '%s'", hand_msg.c_str());
 }
 
 // d=3, one round, few shots: the Pauli frame and qpuforge's state-vector memory agree within 4 combined SEM.

@@ -38,6 +38,14 @@ inline std::vector<MemoryPoint> surface_memory(const Chip& chip, const DeviceMod
     emulate_detail::require_same_chip(chip, dev, "surface_memory");
     if (!noise.design_sha256.empty() && noise.design_sha256 != emulate_detail::design_hash(dev.design()))
         throw std::invalid_argument("surface_memory: the NoiseSpec was made for another chip, or for other materials values");
+    {   // A NoiseModel set by hand has no design hash, so the check above does not see it. qpuforge indexes these
+        // per-qubit vectors by physical qubit without a bounds check.
+        const std::size_t n = dev.report().q.size();
+        const qpuforge::NoiseModel& m = noise.model;
+        if (m.T1_ns.size() != n || m.Tphi_ns.size() != n || m.p_thermal.size() != n || m.P1_init.size() != n || m.ro01.size() != n ||
+            m.ro10.size() != n)
+            throw std::invalid_argument("surface_memory: the NoiseSpec does not match the chip's qubit count");
+    }
     if (rounds.empty()) throw std::invalid_argument("surface_memory: rounds is empty");
     if (shots < 1) throw std::invalid_argument("surface_memory: shots must be at least 1");
     if (basis != 'Z' && basis != 'X') throw std::invalid_argument("surface_memory: basis must be 'Z' or 'X'");
