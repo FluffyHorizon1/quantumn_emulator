@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual runs from the Actions tab or the API, for example to re-run the end-to-end report on a branch.
+  workflow_dispatch:
 
 # Cancel superseded PR runs; never cancel runs on main (CTO standard block).
 concurrency:
