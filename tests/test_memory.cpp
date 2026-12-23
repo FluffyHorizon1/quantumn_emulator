@@ -1,6 +1,7 @@
 // QE-8: surface-code memory wrapper over qpuforge's QEC.
 //
-//   test_memory        noiseless, determinism, and a chip that is not a surface code (fast)
+//   test_memory        noiseless, determinism, the wrapper against direct qpuforge calls, and a chip that is not a
+//                      surface code (fast)
 //   test_memory slow   d=3 Pauli frame against qpuforge::run_memory_statevector (label "slow")
 //   test_memory time   20k shots, 3 rounds, printed for the PR body; not a CTest
 #include <quantumn_emulator/quantumn_emulator.hpp>
@@ -72,6 +73,30 @@ void test_same_seed() {
     const qpuforge::MemorySetup M = qpuforge::prepare_memory(b.dev.design(), b.dev.report(), b.noise.model, 1, 'Z');
     const qpuforge::MemoryResult r = qpuforge::run_memory_frame(M, 30, 11);
     CHECK(a[0].p_logical == r.p_logical && a[0].sem == r.p_logical_sem && a[0].d == r.d && a[0].rounds == r.rounds);
+    // The 30-shot runs above see no logical error at seed 11, so they compare 0 with 0. At 4000 shots every point has
+    // logical errors: each point, in both bases, is qpuforge's own result for that round count, basis, shot count and
+    // seed, and eps is qpuforge's fit over those points.
+    const std::vector<int> rr{1, 3};
+    std::vector<MemoryPoint> z;
+    for (char basis : {'Z', 'X'}) {
+        const auto w = surface_memory(b.chip, b.dev, b.noise, rr, 4000, 5, basis);
+        std::vector<qpuforge::MemoryResult> raw;
+        for (int R : rr)
+            raw.push_back(qpuforge::run_memory_frame(qpuforge::prepare_memory(b.dev.design(), b.dev.report(), b.noise.model, R, basis), 4000, 5));
+        const double eps = qpuforge::fit_eps_per_round(raw);
+        CHECK(w.size() == raw.size() && eps > 0);
+        for (std::size_t i = 0; i < w.size() && i < raw.size(); ++i) {
+            CHECKF(raw[i].logical_errors > 0, "basis %c R=%d: no logical error in 4000 shots, the comparison would be 0 with 0", basis, rr[i]);
+            CHECKF(w[i].p_logical == raw[i].p_logical && w[i].sem == raw[i].p_logical_sem, "basis %c R=%d: P_L %.6g +- %.6g, qpuforge %.6g +- %.6g",
+                   basis, rr[i], w[i].p_logical, w[i].sem, raw[i].p_logical, raw[i].p_logical_sem);
+            CHECK(w[i].d == raw[i].d && w[i].rounds == rr[i] && raw[i].rounds == rr[i]);
+            CHECKF(w[i].eps_per_round == eps, "basis %c R=%d: eps %.6g, qpuforge's fit %.6g", basis, rr[i], w[i].eps_per_round, eps);
+        }
+        CHECK(same_points(w, surface_memory(b.chip, b.dev, b.noise, rr, 4000, 5, basis)));   // the same seed again
+        if (basis == 'Z') z = w;
+        else CHECK(!same_points(z, w));   // the basis is not ignored
+    }
+    CHECK(!same_points(z, surface_memory(b.chip, b.dev, b.noise, rr, 4000, 6)));   // another seed is another sample
 }
 
 void test_not_a_surface_code() {
@@ -81,6 +106,18 @@ void test_not_a_surface_code() {
     std::string msg;
     CHECK(qe_test::throws([&] { (void)surface_memory(chip, dev, noise, {1}, 4, 1); }, &msg));
     CHECKF(qe_test::contains(msg, "not a surface-code layout"), "message '%s'", msg.c_str());
+    // qpuforge's error as qpuforge raises it: the text of a direct prepare_memory call, and a std::runtime_error.
+    std::string direct;
+    CHECK(qe_test::throws([&] { (void)qpuforge::prepare_memory(dev.design(), dev.report(), noise.model, 1, 'Z'); }, &direct));
+    CHECKF(msg == direct, "message '%s', qpuforge's '%s'", msg.c_str(), direct.c_str());
+    bool runtime_error = false;
+    try {
+        (void)surface_memory(chip, dev, noise, {1}, 4, 1);
+    } catch (const std::runtime_error&) {
+        runtime_error = true;
+    } catch (const std::exception&) {
+    }
+    CHECK(runtime_error);
 }
 
 void test_guards() {
@@ -97,6 +134,9 @@ void test_guards() {
     std::string msg;
     CHECK(qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, noise_other, {1}, 4, 1); }, &msg));
     CHECK(qe_test::contains(msg, "NoiseSpec was made for another chip"));
+    // The chip against a DeviceModel and a NoiseSpec that agree with each other: only the chip/device guard refuses.
+    CHECK(qe_test::throws([&] { (void)surface_memory(b.chip, dev_other, noise_other, {1}, 4, 1); }, &msg));
+    CHECKF(qe_test::contains(msg, "DeviceModel was built from a different chip"), "message '%s'", msg.c_str());
     // A NoiseModel set by hand has no design hash. With another chip's per-qubit vectors it is refused: qpuforge
     // would read them past their end (heap-buffer-overflow in qpuforge::build_frame_program under ASan).
     NoiseSpec hand;
@@ -108,13 +148,15 @@ void test_guards() {
     CHECKF(qe_test::contains(hand_msg, "qubit count"), "message '%s'", hand_msg.c_str());
 }
 
-// d=3, one round, few shots: the Pauli frame and qpuforge's state-vector memory agree within 4 combined SEM.
+// d=3, three rounds: the Pauli frame and qpuforge's state-vector memory agree within 4 combined SEM.
 void test_frame_vs_statevector() {
     const Built b = gen0(false);
     const int rounds = 3;
     const long shots = 40;
     const unsigned seed = 19;
-    const std::vector<MemoryPoint> frame = surface_memory(b.chip, b.dev, b.noise, {rounds}, shots, seed);
+    // The frame side is cheap, so it is sampled where it sees logical errors: 40 frame shots see none at this seed,
+    // and 0 +- 0 is within 4 SEM of any state-vector count up to 11 of 40. The state-vector side keeps 40 shots.
+    const std::vector<MemoryPoint> frame = surface_memory(b.chip, b.dev, b.noise, {rounds}, 4000, seed);
     const qpuforge::MemorySetup M = qpuforge::prepare_memory(b.dev.design(), b.dev.report(), b.noise.model, rounds, 'Z');
     const qpuforge::MemoryResult sv = qpuforge::run_memory_statevector(M, b.noise.model, shots, seed);
     const double combined = std::sqrt(frame[0].sem * frame[0].sem + sv.p_logical_sem * sv.p_logical_sem);
@@ -122,6 +164,8 @@ void test_frame_vs_statevector() {
     std::printf("frame vs statevector: P_L %.4f +- %.4f vs %.4f +- %.4f (|diff| %.3f combined SEM)\n", frame[0].p_logical, frame[0].sem,
                 sv.p_logical, sv.p_logical_sem, combined == 0 ? 0.0 : diff / combined);
     CHECK(frame[0].d == 3 && sv.d == 3);
+    CHECKF(frame[0].p_logical > 0 && sv.p_logical > 0, "a side saw no logical error (frame %.4f, state vector %.4f): nothing is compared",
+           frame[0].p_logical, sv.p_logical);
     CHECKF(diff <= 4.0 * combined, "|P_frame - P_sv| = %.4g, 4 combined SEM = %.4g", diff, 4.0 * combined);
 }
 
