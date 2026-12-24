@@ -1,13 +1,13 @@
-// quantumn_emulator — minimal chip-emulator interface (v0.1 scaffold)
+// quantumn_emulator — EmulatedChip, the ideal-only interface of the first scaffold, and the dependency pins
 //
-// An EmulatedChip couples two models:
-//   * the device substrate: an atomistic unit cell built with atomforge (the material the chip is made on);
+// An EmulatedChip holds two models side by side:
+//   * the substrate: an atomistic unit cell built with atomforge from a prototype name and a lattice constant (no
+//     element is set);
 //   * the logical processor: qubit circuits evaluated with qpuforge.
 //
-// Scope of this first version: ideal (noise-free) state-vector evaluation of a logical circuit and
-// construction of the substrate cell. It does NOT yet model noise, calibration, pulses or the link from
-// material properties to qubit parameters; those come in later versions through qpuforge's NoiseModel /
-// emulator and atomforge's materials interface.
+// It gives ideal (noise-free) state-vector probabilities of a logical circuit of gates (measurements and resets in the
+// circuit are ignored) and builds the substrate cell. Nothing links the two: the cell feeds no qubit parameter. For a
+// chip with device parameters and noise, use Chip (chip.hpp), DeviceModel (device.hpp) and Emulator (emulate.hpp).
 #pragma once
 
 #include <atomforge/atomforge.hpp>
