@@ -375,7 +375,7 @@ void test_report_memory() {
     opt.rb1q = false;
     opt.sweep = false;
     opt.memory = true;
-    opt.seed = 1;
+    opt.seed = 5;   // not the default
     const Json j = run_report(Chip::from_design(preset_design("gen0_surface17")), opt);
     CHECK(j["benchmarks"].has("memory"));
     CHECK(!j["benchmarks"].has("ghz") && !j["benchmarks"].has("rb1q"));
@@ -383,6 +383,15 @@ void test_report_memory() {
     CHECK(pts.size() == 2);
     CHECK(pts[0]["rounds"].num() == 1 && pts[1]["rounds"].num() == 3);
     CHECK(pts[0]["p_logical"].num() >= 0 && pts[0]["sem"].num() > 0);
+    // Each point is an estimate only if it contains logical errors: without one, qpuforge states P_L = 0 with its floor
+    // for the standard error (1e-6 / sqrt(shots)), and the fit over the two points loses a point.
+    const double shots = j["benchmarks"]["memory"]["shots"].num();
+    CHECKF(pts[0]["p_logical"].num() > 0 && pts[1]["p_logical"].num() > 0,
+           "memory benchmark with %g shots: P_L %.4g +- %.2g at 1 round and %.4g +- %.2g at 3 rounds, a point without a logical error", shots,
+           pts[0]["p_logical"].num(), pts[0]["sem"].num(), pts[1]["p_logical"].num(), pts[1]["sem"].num());
+    CHECKF(pts[0]["sem"].num() < 0.1 * pts[0]["p_logical"].num() && pts[1]["sem"].num() < 0.1 * pts[1]["p_logical"].num(),
+           "memory benchmark with %g shots: a standard error above a tenth of its value (%.2g of %.4g, %.2g of %.4g)", shots,
+           pts[0]["sem"].num(), pts[0]["p_logical"].num(), pts[1]["sem"].num(), pts[1]["p_logical"].num());
 }
 
 void test_cli_writes_banner() {

@@ -163,7 +163,11 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
         benches.set("rb1q", r);
     }
     if (opt.memory) {
-        const std::vector<MemoryPoint> pts = surface_memory(chip, dev, noise, {1, 3}, 100, opt.seed);
+        // 20000 shots: about 300 and 700 logical errors at 1 and 3 rounds on gen0_surface17, so both points and the
+        // fit are estimates. 100 shots saw no logical error at 1 round for 6 of 20 seeds. A chip with far fewer logical
+        // errors can still show none: its sem is then qpuforge's floor (1e-6 / sqrt(shots)), not an uncertainty.
+        const int shots = 20000;
+        const std::vector<MemoryPoint> pts = surface_memory(chip, dev, noise, {1, 3}, shots, opt.seed);
         Json arr = Json::array();
         for (const auto& p : pts) {
             Json o = Json::object();
@@ -176,7 +180,7 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
         }
         Json m = Json::object();
         m.set("basis", "Z");
-        m.set("shots", 100);
+        m.set("shots", shots);
         m.set("points", arr);
         benches.set("memory", m);
     }
