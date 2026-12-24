@@ -344,10 +344,11 @@ void test_placeholder_sidecar() {
     CHECK(j["banner"].str() == "model-based estimate, not a measurement");
 }
 
-int cli(const std::string& args, std::string* err, std::string* out = nullptr) {
+int cli(const std::string& args, std::string* err, std::string* out = nullptr, const char* stdout_to = nullptr) {
     const std::string errpath = qe_test::tmp_path("cli_err.txt");
     const std::string outpath = qe_test::tmp_path("cli_out.txt");
-    const std::string cmd = std::string("\"") + QE_CLI + "\" " + args + " >\"" + outpath + "\" 2>\"" + errpath + "\"";
+    const std::string cmd =
+        std::string("\"") + QE_CLI + "\" " + args + " >\"" + (stdout_to ? stdout_to : outpath.c_str()) + "\" 2>\"" + errpath + "\"";
     const int rc = std::system(cmd.c_str());
     auto slurp_if = [](const std::string& path, std::string* dest) {
         if (!dest) return;
@@ -681,6 +682,22 @@ void test_cli_preset_with_sidecar() {
     CHECKF(out.find(QE_TEST_DATA_DIR) == std::string::npos && out.find(QE_TEST_TMPDIR) == std::string::npos, "a directory name is in the output");
 }
 
+// A report that could not be written is a failed run, whether it goes to a file or to standard output. A report smaller
+// than the file's buffer (about 8 kB: a chip of up to three qubits without a sidecar) reaches the disk only on close.
+void test_cli_failed_write() {
+    if (!std::ifstream("/dev/full")) return;   // Linux: it opens for writing, and every write to it fails
+    const std::string chip = qe_test::tmp_path("pair.json");
+    qpuforge::save_design(chip_of(line5(), {{{0, 1}, {{0, 1}}}}), chip);
+    std::string err, out;
+    CHECK(cli("run --chip \"" + chip + "\" --bench ghz", &err, &out) == 0);
+    CHECKF(out.size() < 8000, "a report of %zu bytes no longer fits the buffer: use a smaller one here", out.size());
+    int rc = cli("run --chip \"" + chip + "\" --bench ghz --out /dev/full", &err);
+    CHECKF(rc == 1 && qe_test::contains(err, "cannot write"), "a report of %zu bytes that could not be written: exit code %d, message '%s'", out.size(), rc,
+           err.c_str());
+    rc = cli("run --chip \"" + chip + "\" --bench ghz", &err, nullptr, "/dev/full");
+    CHECKF(rc == 1 && qe_test::contains(err, "cannot write"), "a report to a full standard output: exit code %d, message '%s'", rc, err.c_str());
+}
+
 // A report that lacks a field makes qpuforge::Json throw where the test reads it. That is a failed check with its
 // message, not an abort that loses the failures already printed, and the remaining tests still run.
 template <class Test>
@@ -712,5 +729,6 @@ int main() {
     run("test_cli_more_guards", test_cli_more_guards);
     run("test_cli_stdout_and_benches", test_cli_stdout_and_benches);
     run("test_cli_preset_with_sidecar", test_cli_preset_with_sidecar);
+    run("test_cli_failed_write", test_cli_failed_write);
     return qe_test::finish("report");
 }
