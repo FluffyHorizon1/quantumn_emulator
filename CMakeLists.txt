@@ -100,6 +100,20 @@ else()
   endif()
 endif()
 
+# --- The command-line tool (QE-9): quantumn_emulator run ... -> report.json -----------------------------------------
+# Built with or without the tests (QUANTUMN_EMULATOR_BUILD_TESTS): it is the product, the tests only use it. A project
+# that embeds this one (add_subdirectory, FetchContent) without its tests builds it only on request: --target qe_cli.
+add_executable(qe_cli src/quantumn_emulator.cpp)
+set_target_properties(qe_cli PROPERTIES OUTPUT_NAME quantumn_emulator)
+if(NOT PROJECT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  # In this project's own build directory: where the parent collects its programs in its build root, that place may be
+  # taken by a directory of the same name. A parent that installs the tool sets EXCLUDE_FROM_ALL OFF on it, so that the
+  # default build has it.
+  set_target_properties(qe_cli PROPERTIES EXCLUDE_FROM_ALL ON RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+endif()
+target_link_libraries(qe_cli PRIVATE quantumn_emulator)
+target_compile_options(qe_cli PRIVATE ${QUANTUMN_EMULATOR_COMPILE_OPTIONS})
+
 enable_testing()
 if(QUANTUMN_EMULATOR_BUILD_TESTS)
   add_executable(test_quantumn_emulator tests/test_smoke.cpp)
@@ -174,13 +188,16 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   qe_add_ctest(memory test_memory)
   qe_add_slow_ctest(memory_statevector test_memory slow)
 
-  # QE-9: CLI, report.json and the dielectric-Q sweep
-  add_executable(qe_cli src/quantumn_emulator.cpp)
-  set_target_properties(qe_cli PROPERTIES OUTPUT_NAME quantumn_emulator)
-  target_link_libraries(qe_cli PRIVATE quantumn_emulator)
-  target_compile_options(qe_cli PRIVATE ${QUANTUMN_EMULATOR_COMPILE_OPTIONS})
+  # QE-9: report.json and the dielectric-Q sweep, tested through the command-line tool (target qe_cli, above)
   qe_add_test_exe(test_report)
   target_compile_definitions(test_report PRIVATE QE_CLI="$<TARGET_FILE:qe_cli>")
   add_dependencies(test_report qe_cli)
   qe_add_ctest(report test_report)
+  if(CMAKE_GENERATOR MATCHES "^(Ninja|Unix Makefiles)$")   # the test needs the build tool's dry run
+    add_test(NAME tool_without_tests
+             COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DBINARY_DIR=${QE_TEST_TMPDIR}/without_tests
+                     -DGENERATOR=${CMAKE_GENERATOR} -DCXX_COMPILER=${CMAKE_CXX_COMPILER} -DATOMFORGE_DIR=${atomforge_SOURCE_DIR}
+                     -DQPUFORGE_DIR=${qpuforge_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/tool_without_tests.cmake)
+    set_tests_properties(tool_without_tests PROPERTIES LABELS "unit" TIMEOUT 120)
+  endif()
 endif()

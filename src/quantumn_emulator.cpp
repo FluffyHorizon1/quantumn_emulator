@@ -128,7 +128,11 @@ int main(int argc, char** argv) {
         report.dump(text);
         text << "\n";
         if (out_path.empty()) {
-            std::cout << text.str();
+            std::cout << text.str() << std::flush;
+            if (!std::cout) {
+                std::cerr << "cannot write the report to standard output\n";
+                return 1;
+            }
         } else {
             std::ofstream f(out_path, std::ios::binary);
             if (!f) {
@@ -136,6 +140,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             f << text.str();
+            f.close();   // a small report is still in the stream's buffer: write it now, so that a failure is seen
             if (!f) {
                 std::cerr << "cannot write " << out_path << "\n";
                 return 1;
