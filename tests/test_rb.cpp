@@ -227,8 +227,13 @@ void test_fit_and_guards() {
     // The survivals of a short full-noise run: a real drop of about 1e-2, still linear in m. The unconstrained
     // residual is smallest at the scan floor (1-p = 1e-9, A and B of order 1e5). That must be a failed fit.
     const RBFit floor = fit_rb_decay({2, 10, 30, 80}, {0.991407, 0.989855, 0.987070, 0.978750});
-    CHECK(floor.quality == RBFit::Quality::AtBound);
+    // At lengths this short the last cells of the scan differ by less than the rounding of pow(), so the maths library
+    // decides which of the two guards names the failure.
+    CHECK(floor.quality == RBFit::Quality::AtBound || floor.quality == RBFit::Quality::IllConditioned);
     CHECK(!floor.ok() && std::isnan(floor.p) && std::isnan(floor.A));
+    // A drop that gets steeper, at lengths in the thousands: the edge wins by far more than that rounding.
+    const RBFit edge = fit_rb_decay({500, 1000, 2000, 4000}, {0.9889875, 0.98795, 0.9858, 0.9812});
+    CHECK(edge.quality == RBFit::Quality::AtBound && std::isnan(edge.p) && std::isnan(edge.A));
     const Emulator full = emulator(line3(), {});
     const RBResult short_rb = single_qubit_rb(full, 0, {2, 10, 30, 80}, 2, 1);
     CHECK(!short_rb.fit_ok);

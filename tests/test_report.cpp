@@ -10,7 +10,9 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 #include <utility>
 #include <vector>
 
@@ -344,11 +346,15 @@ void test_placeholder_sidecar() {
     CHECK(j["banner"].str() == "model-based estimate, not a measurement");
 }
 
+// Runs the command-line tool and returns its exit status. stdout_to: where its standard output goes instead of into *out.
 int cli(const std::string& args, std::string* err, std::string* out = nullptr, const char* stdout_to = nullptr) {
     const std::string errpath = qe_test::tmp_path("cli_err.txt");
     const std::string outpath = qe_test::tmp_path("cli_out.txt");
-    const std::string cmd =
+    std::string cmd =
         std::string("\"") + QE_CLI + "\" " + args + " >\"" + (stdout_to ? stdout_to : outpath.c_str()) + "\" 2>\"" + errpath + "\"";
+#ifdef _WIN32
+    cmd = "\"" + cmd + "\"";   // cmd.exe drops the first and the last quote of a command that starts with one
+#endif
     const int rc = std::system(cmd.c_str());
     auto slurp_if = [](const std::string& path, std::string* dest) {
         if (!dest) return;
@@ -357,11 +363,18 @@ int cli(const std::string& args, std::string* err, std::string* out = nullptr, c
         } catch (const std::exception&) {
             dest->clear();
         }
+#ifdef _WIN32
+        dest->erase(std::remove(dest->begin(), dest->end(), '\r'), dest->end());   // the console streams write CRLF
+#endif
     };
     slurp_if(errpath, err);
     slurp_if(outpath, out);
+#ifdef _WIN32
+    return rc;   // system() returns the exit status itself
+#else
     if (rc == -1 || !WIFEXITED(rc)) return 127;
     return WEXITSTATUS(rc);
+#endif
 }
 
 void test_cli_guards() {

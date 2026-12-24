@@ -1,0 +1,2 @@
+# The tests check the content hashes of these files, so Git must not convert their line ends (autocrlf on Windows).
+tests/data/* -text
