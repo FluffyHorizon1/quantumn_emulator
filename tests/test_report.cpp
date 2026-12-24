@@ -98,9 +98,49 @@ void test_report_structure() {
         }
     }
 
+    // The sweep's GHZ fidelity is the benchmark's quantity: the same noise model and the same schedule. At the chip's
+    // own Q the row repeats benchmarks.ghz.density_fidelity (and the device table's mean T1).
+    const double chip_Q = j["device"]["chip_wide"]["Q_dielectric"].num();
+    bool at_chip_Q = false;
+    for (std::size_t i = 0; i < sw.size(); ++i) {
+        if (sw[i]["Q_dielectric"].num() != chip_Q) continue;
+        at_chip_Q = true;
+        CHECKF(qe_test::rel_close(sw[i]["ghz_fidelity"].num(), g["density_fidelity"].num(), 1e-12),
+               "sweep row at the chip's own Q %.0e: ghz_fidelity %.4f, but benchmarks.ghz.density_fidelity is %.4f", chip_Q,
+               sw[i]["ghz_fidelity"].num(), g["density_fidelity"].num());
+        CHECK(qe_test::rel_close(sw[i]["mean_T1_us"].num(), j["device"]["summary"]["mean_T1_us"].num(), 1e-12));
+    }
+    CHECKF(at_chip_Q, "the default range has no row at the chip's own Q %.0e", chip_Q);
+    // The report says which quantity the rows hold: it may contain the sweep without the GHZ benchmark.
+    bool stated = false;
+    for (std::size_t i = 0; i < j["assumptions"].size(); ++i) stated = stated || qe_test::contains(j["assumptions"][i].str(), "sweep's ghz_fidelity");
+    CHECKF(stated, "the report does not say what the sweep's ghz_fidelity is");
+
     std::ostringstream dumped;
     j.dump(dumped);
     CHECK(dumped.str().find(QE_TEST_TMPDIR) == std::string::npos);
+}
+
+// The same on the 17-qubit preset, where qpuforge's default layout is the one without SWAPs.
+void test_sweep_gen0() {
+    ReportOptions opt;
+    opt.ghz = true;
+    opt.rb1q = false;
+    opt.memory = false;
+    opt.sweep = true;
+    opt.ghz_trajectories = 50;
+    const Json j = run_report(Chip::from_design(preset_design("gen0_surface17")), opt);
+    const Json& sw = j["sweep_Q_dielectric"];
+    CHECK(sw.size() == 3);
+    for (std::size_t i = 1; i < sw.size(); ++i) {
+        CHECKF(sw[i]["mean_T1_us"].num() > sw[i - 1]["mean_T1_us"].num(), "gen0: T1 not increasing in Q");
+        CHECKF(sw[i]["ghz_fidelity"].num() > sw[i - 1]["ghz_fidelity"].num(), "gen0: GHZ fidelity not increasing in Q (%.4f then %.4f)",
+               sw[i - 1]["ghz_fidelity"].num(), sw[i]["ghz_fidelity"].num());
+    }
+    CHECKF(sw.size() == 3 && qe_test::rel_close(sw[2]["ghz_fidelity"].num(), j["benchmarks"]["ghz"]["density_fidelity"].num(), 1e-12),
+           "gen0 sweep row at Q %.0e: ghz_fidelity %.4f, benchmark %.4f", sw[2]["Q_dielectric"].num(), sw[2]["ghz_fidelity"].num(),
+           j["benchmarks"]["ghz"]["density_fidelity"].num());
+    CHECK(j["benchmarks"]["ghz"]["n_swaps"].num() == 0);
 }
 
 // A chip made of separate pieces. Its qubits are copies of the 5-qubit line's, and neighbours in a piece are copies of
@@ -152,13 +192,13 @@ void test_ghz_layouts() {
     struct Case {
         const char* name;
         qpuforge::ChipDesign design;
+        bool sweep;
     };
     RunConfig dens;
     dens.backend = Backend::Density;
     ReportOptions opt;
     opt.ghz = true;
     opt.rb1q = false;
-    opt.sweep = false;
     opt.ghz_trajectories = 50;
     std::string msg;
 
@@ -176,17 +216,18 @@ void test_ghz_layouts() {
     // - where the trivial layout needs no SWAP but lies across a dead coupler, so that its schedule never ends or takes
     //   milliseconds.
     const std::vector<Case> as_default = {
-        {"a spare qubit and a line", chip_of(line, {{{0}, {}}, chain5})},
-        {"a pair and a line", chip_of(line, {{{0, 1}, {{0, 1}}}, chain5})},
-        {"a line of seven", chip_of(line, {chain7})},
-        {"a chain of 12 and a slow star", chip_of(line, {chain12, {{1, 0, 2, 0, 2}, star5, slow}}, far_apart)},
-        {"a line with a dead end", dead_end},
-        {"a line with a weak end", weak_end},
+        {"a spare qubit and a line", chip_of(line, {{{0}, {}}, chain5}), true},
+        {"a pair and a line", chip_of(line, {{{0, 1}, {{0, 1}}}, chain5}), false},
+        {"a line of seven", chip_of(line, {chain7}), false},
+        {"a chain of 12 and a slow star", chip_of(line, {chain12, {{1, 0, 2, 0, 2}, star5, slow}}, far_apart), false},
+        {"a line with a dead end", dead_end, false},
+        {"a line with a weak end", weak_end, false},
     };
     for (const Case& c : as_default) {
         const Chip chip = Chip::from_design(c.design);
         const DeviceModel dev = DeviceModel::build(chip);
         const Emulator emu(chip, dev, NoiseSpec::from(chip, dev));
+        opt.sweep = c.sweep;
         Json j;
         const bool failed = qe_test::throws([&] { j = run_report(chip, opt); }, &msg);
         CHECKF(!failed, "%s: no report, '%s'", c.name, msg.c_str());
@@ -198,22 +239,27 @@ void test_ghz_layouts() {
         CHECKF(g["n_swaps"].num() == S.prog.n_swaps && g["n_cz"].num() == S.prog.n_cz && g["duration_ns"].num() == S.prog.duration_ns,
                "%s: %g SWAPs, %g CZ, %.4g ns in the report; the schedule has %d, %d, %.4g", c.name, g["n_swaps"].num(), g["n_cz"].num(),
                g["duration_ns"].num(), S.prog.n_swaps, S.prog.n_cz, S.prog.duration_ns);
+        if (c.sweep) CHECK(j["sweep_Q_dielectric"].size() == 3 && qe_test::rel_close(j["sweep_Q_dielectric"][2]["ghz_fidelity"].num(), f, 1e-12));
     }
 
     // The report has a schedule without SWAPs:
     // - where only the trivial layout can be routed: the default starts at the centre of a star that has four qubits;
     // - where the trivial layout needs no SWAP and the default does, also if its schedule is the longer one (slow couplers).
     const std::vector<Case> without_swaps = {
-        {"a line and a star of four", chip_of(line, {chain5, {{1, 0, 2, 0}, star4}})},
-        {"a slow line and a star of five", chip_of(line, {{chain5.like, chain5.couplers, slow}, {{1, 0, 2, 0, 2}, star5}})},
+        {"a line and a star of four", chip_of(line, {chain5, {{1, 0, 2, 0}, star4}}), true},
+        {"a slow line and a star of five", chip_of(line, {{chain5.like, chain5.couplers, slow}, {{1, 0, 2, 0, 2}, star5}}), false},
     };
     for (const Case& c : without_swaps) {
+        opt.sweep = c.sweep;
         Json j;
         const bool failed = qe_test::throws([&] { j = run_report(Chip::from_design(c.design), opt); }, &msg);
         CHECKF(!failed, "%s: no report, '%s'", c.name, msg.c_str());
         if (failed) continue;
         const Json& g = j["benchmarks"]["ghz"];
         CHECKF(g["n_swaps"].num() == 0, "%s: a schedule with %g SWAPs", c.name, g["n_swaps"].num());
+        if (c.sweep)
+            CHECK(j["sweep_Q_dielectric"].size() == 3 &&
+                  qe_test::rel_close(j["sweep_Q_dielectric"][2]["ghz_fidelity"].num(), g["density_fidelity"].num(), 1e-12));
     }
 
     // Both layouts need SWAPs: the report has no more of them than the trivial layout (2 on this star; the default takes 3).
@@ -223,6 +269,7 @@ void test_ghz_layouts() {
         qpuforge::CompileOptions trivial;
         trivial.layout = "trivial";
         const int swaps = Emulator(star, dev, NoiseSpec::from(star, dev)).compile(qpuforge::ghz(5), trivial).prog.n_swaps;
+        opt.sweep = false;
         const Json j = run_report(star, opt);
         const double n = j["benchmarks"]["ghz"]["n_swaps"].num();
         CHECKF(n > 0 && n <= swaps, "a star of five: a schedule with %g SWAPs, the trivial layout needs %d", n, swaps);
@@ -354,6 +401,7 @@ void test_cli_writes_banner() {
 
 int main() {
     test_report_structure();
+    test_sweep_gen0();
     test_ghz_layouts();
     test_placeholder_sidecar();
     test_report_memory();

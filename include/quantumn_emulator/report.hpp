@@ -3,6 +3,7 @@
 // Every number is a model-based estimate. The report names the library pins, the chip and sidecar hashes, which
 // materials values were applied or skipped, the device table, and the benchmarks that were asked for. It does not
 // record directory names. A dielectric-Q sweep is labelled assumed: the three values are not computed by atomforge.
+// Its GHZ fidelity is the benchmark's (density backend, full noise model, same schedule) at each assumed Q.
 #pragma once
 
 #include "memory.hpp"
@@ -46,7 +47,7 @@ inline qpuforge::ChipDesign preset_design(const std::string& name) {
     throw std::invalid_argument("unknown preset '" + name + "' (known: line5, gen0_surface17)");
 }
 
-// The schedule of the report's GHZ benchmark.
+// The schedule of the report's GHZ benchmark and of each row of its sweep.
 inline Schedule ghz_schedule(const Emulator& emu, int n) {
     // ---- Stopgap, begin. Delete everything down to "Stopgap, end" when the qpuforge pin in CMakeLists.txt moves to a
     // version whose default layout keeps the placement with the fewest SWAPs. The default compile below the stopgap is
@@ -188,15 +189,15 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
             D.Q_dielectric = Q;
             const Chip c = Chip::from_design(std::move(D));
             const DeviceModel dv = DeviceModel::build(c);
-            // Q_dielectric sets the dielectric part of T1. Other channels (ZZ, control error) are not monotone in
-            // Q on this model, so the sweep's GHZ fidelity is the T1 channel alone.
-            NoiseSpec ns = NoiseSpec::from(c, dv);
-            ns.off("Tphi").off("thermal").off("zz").off("exchange").off("control").off("readout").off("reset").off("leakage");
+            // The benchmark's quantity: the full noise model and the benchmark's schedule, so the row at the chip's own
+            // Q repeats benchmarks.ghz.density_fidelity. Q_dielectric enters the model only through the dielectric
+            // part of T1.
+            const NoiseSpec ns = NoiseSpec::from(c, dv);
             const Emulator e(c, dv, ns);
             RunConfig dens;
             dens.backend = Backend::Density;
             dens.seed = opt.seed;
-            const Result r = e.run(qpuforge::ghz(std::min(5, int(dv.report().q.size()))), dens);
+            const Result r = e.run(ghz_schedule(e, ghz_n), dens);
             Json o = Json::object();
             o.set("Q_dielectric", Q);
             o.set("provenance", "assumed");
@@ -212,6 +213,11 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
     assumptions.push(std::string(kBanner));
     assumptions.push("Applied materials values are taken from the sidecar; placeholders are skipped and not invented.");
     assumptions.push(opt.q_range.reason);
+    if (opt.sweep)
+        assumptions.push("The sweep's ghz_fidelity is the fidelity of a GHZ state on " + std::to_string(ghz_n) +
+                         " qubits at each Q_dielectric, from the density backend: the full noise model and the same schedule as "
+                         "benchmarks.ghz.density_fidelity. The ZZ phases that build up during the schedule are not corrected and "
+                         "count as error, so on a chip with strong ZZ it can lie below 1/2^n and need not rise with Q.");
     j.set("assumptions", assumptions);
     return j;
 }
