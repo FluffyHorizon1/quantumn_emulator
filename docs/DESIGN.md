@@ -167,7 +167,7 @@ std::vector<MemoryPoint> surface_memory(const Chip&, const DeviceModel&, const N
 struct Range { double lo{3e5}, nominal{1e6}, hi{3e6}; std::string reason; };   // assumed dielectric Q of the sweep
 struct ReportOptions { /* seed, which benchmarks, whether to sweep, the Q range, GHZ trajectories */ };
 qpuforge::ChipDesign preset_design(const std::string& name);    // "line5" or "gen0_surface17"
-// GHZ-n as a report runs it: qpuforge's default layout or the trivial one, whichever needs fewer SWAPs
+// GHZ-n as a report runs it: qpuforge's default layout, or the trivial one where that needs fewer SWAPs
 Schedule ghz_schedule(const Emulator&, int n);
 qpuforge::Json run_report(const Chip&, const ReportOptions& = {});
 ```
@@ -272,8 +272,9 @@ job `e2e` check it in the device table and in the reports.
    for qpuforge's Alpha-1 v1.1, says its `results/PROVENANCE.md`), so it stays out of
    the CI of pull requests; the nightly run calibrates a 3-qubit line.
 5. A report compiles its GHZ circuit with qpuforge's default layout and with the
-   trivial one, and uses the schedule with fewer SWAPs (`ghz_schedule` in
-   `report.hpp`). This is a stopgap: at the pinned commit the default layout does not
-   count the SWAPs that result, and for GHZ-5 on the 5-qubit line it needs three where
-   the trivial layout needs none. Bumping the qpuforge pin must re-check it, and remove
-   it once the default layout keeps the placement with the fewest SWAPs.
+   trivial one, and uses the trivial one where that needs fewer SWAPs (`ghz_schedule` in
+   `report.hpp`; [LIMITATIONS.md](LIMITATIONS.md) section 6 has the whole rule). This is a
+   stopgap: at the pinned commit the default layout does not count the SWAPs that result,
+   and for GHZ-5 on the 5-qubit line it needs three where the trivial layout needs none.
+   Bumping the qpuforge pin must re-check it, and remove it once the default layout keeps
+   the placement with the fewest SWAPs and places no gate on a dead coupler.
