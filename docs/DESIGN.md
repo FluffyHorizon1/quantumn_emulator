@@ -167,6 +167,8 @@ std::vector<MemoryPoint> surface_memory(const Chip&, const DeviceModel&, const N
 struct Range { double lo{3e5}, nominal{1e6}, hi{3e6}; std::string reason; };   // assumed dielectric Q of the sweep
 struct ReportOptions { /* seed, which benchmarks, whether to sweep, the Q range, GHZ trajectories */ };
 qpuforge::ChipDesign preset_design(const std::string& name);    // "line5" or "gen0_surface17"
+// GHZ-n as a report runs it: qpuforge's default layout or the trivial one, whichever needs fewer SWAPs
+Schedule ghz_schedule(const Emulator&, int n);
 qpuforge::Json run_report(const Chip&, const ReportOptions& = {});
 ```
 
@@ -231,7 +233,8 @@ It does not show the model agrees with a device.
 | Surface-code memory (`memory_statevector`, slow) | Pauli-frame model versus qpuforge's state-vector simulation at distance 3 | 4·combined SEM. State-vector shots are slow, so there are few of them: this catches gross differences only. |
 | Pulse-level CZ (`device_pulse_level_cz`, slow) | the device table shows what `qpuforge::calibrate_chip_cz` returned, on a 3-qubit line | exact |
 | `check_density` itself (`emulate`) | a 2-qubit matrix with eigenvalues 0.6, 0.3, 0.15 and -0.05, then with a Hermiticity and a trace defect of known size | 1e-12 for the smallest eigenvalue, 1e-14 for the two defects: rounding only |
-| Dielectric-Q sweep (`report`) | mean T1 and GHZ fidelity rise with Q on the presets | order only |
+| Dielectric-Q sweep (`report`) | mean T1 and GHZ fidelity rise with Q on both presets; the row at the chip's own Q repeats the density fidelity of the GHZ benchmark | order only for the rise. 1e-12 relative for the repeat: the same schedule and noise model, computed twice. |
+| Report against the library (`report`) | the blocks of a report against the calls that produce them, for the same chip, seed and options: the device table, the provenance block, the GHZ fidelities, the randomized-benchmarking and memory numbers, and every sweep row recomputed at its Q | exact: a report copies results and computes none |
 | Determinism (`emulate`) | same seed gives identical counts at 1 and 4 OpenMP threads | exact: each trajectory is seeded from (seed, index) |
 
 No closed form is checked here for ZZ coupling, exchange, two-qubit control errors or reset errors.
@@ -268,3 +271,9 @@ job `e2e` check it in the device table and in the reports.
 4. Pulse-level CZ calibration of a 17-qubit chip takes minutes (259 s on two threads
    for qpuforge's Alpha-1 v1.1, says its `results/PROVENANCE.md`), so it stays out of
    the CI of pull requests; the nightly run calibrates a 3-qubit line.
+5. A report compiles its GHZ circuit with qpuforge's default layout and with the
+   trivial one, and uses the schedule with fewer SWAPs (`ghz_schedule` in
+   `report.hpp`). This is a stopgap: at the pinned commit the default layout does not
+   count the SWAPs that result, and for GHZ-5 on the 5-qubit line it needs three where
+   the trivial layout needs none. Bumping the qpuforge pin must re-check it, and remove
+   it once the default layout keeps the placement with the fewest SWAPs.

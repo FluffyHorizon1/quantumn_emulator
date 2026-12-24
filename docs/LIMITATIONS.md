@@ -109,8 +109,8 @@ The surface-code memory uses another model, qpuforge's Pauli-frame sampler:
 
 - **The command-line tool runs fixed experiments**: randomized benchmarking on the first
   qubit of the chip only, GHZ on at most five qubits, and memory in the Z basis at 1 and 3
-  rounds. Other qubits, sizes and bases need the library (`single_qubit_rb`,
-  `Emulator::run`, `surface_memory`).
+  rounds with 20000 shots each. Other qubits, sizes, bases and shot counts need the library
+  (`single_qubit_rb`, `ghz_schedule` with `Emulator::run`, `surface_memory`).
 - **Randomized benchmarking** simulates one qubit alone: ZZ coupling to its
   neighbours, exchange with them and crosstalk are not in the error per Clifford.
   Two-qubit randomized benchmarking does not exist here.
@@ -121,6 +121,16 @@ The surface-code memory uses another model, qpuforge's Pauli-frame sampler:
   cancels ZZ (there are no echo pulses), so on a chip with strong fixed couplings the number
   can be far below what decoherence alone gives. Readout error does not lower it; it shows
   only in the counts of a trajectory run, and the GHZ run of a report takes no counts.
+  The number also depends on where the compiler places the circuit on the chip: every SWAP
+  adds gates and time. A report compiles the circuit with qpuforge's default layout and
+  with the trivial one (qubit k of the circuit on qubit k of the chip). It uses the
+  schedule with fewer SWAPs, and the default one if both need the same number. A layout
+  that cannot be routed, or whose schedule takes a millisecond or more because it crosses
+  a dead coupler, does not count. It looks no further, so a better placement may exist.
+  The report states `n_swaps`, `n_cz` and `duration_ns` of that schedule beside the
+  fidelity, and `ghz_schedule` returns it. `Emulator::run` on the circuit itself uses the
+  default layout alone: for five qubits on the preset `line5` that schedule has SWAPs, and
+  its fidelity is far below the report's.
 - **Surface-code memory** needs a chip that is a surface code, and uses a few round counts.
   A run in which no logical error was seen gives a logical error rate of 0; that says only
   that the rate is probably below 3/shots, not that it is zero. Its `sem` is then a fixed
@@ -128,8 +138,11 @@ The surface-code memory uses another model, qpuforge's Pauli-frame sampler:
   repeated on every point. Points without a logical error are left out of it, and it has no
   error bar. All points use the same seed, so their errors are correlated.
 - **The dielectric-Q sweep** compares three assumed values. It is not an uncertainty
-  range of the other results. Compare its rows only with each other: the GHZ fidelity of a
-  row need not be the one of the `ghz` benchmark, even at the same Q.
+  range of the other results. The GHZ fidelity of a row is the `density_fidelity` of the
+  `ghz` benchmark at that Q, with the full noise model and the same schedule; a report says
+  so in its `assumptions`. A row at the chip's own Q repeats the benchmark. The fidelity
+  rises with Q on both presets, but it need not on every chip: where the always-on ZZ
+  coupling sets the number, a longer T1 changes it little and can lower it.
 - **A circuit with a measurement or reset before its end** has no single ideal final state:
   `Emulator::run` gives NaN as its fidelity, and each trajectory gives one shot.
 - By default the CZ gates have the timing and error of qpuforge's abstract CZ model.

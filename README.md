@@ -61,7 +61,8 @@ cmake --build build --parallel
 The build also makes the command-line tool, `build/quantumn_emulator`. The tests are
 `smoke`, `pins` (dependency pins and versions match `CMakeLists.txt`), `docs_banner`
 (the provenance policy of these documents), `chip`, `device`, `emulate`, `idle`, `rb`,
-`memory` and `report`. Three slower cross-checks (`chip_atomforge_roundtrip`,
+`memory`, `report` and `tool_without_tests` (with the tests switched off the tool is still
+built). Three slower cross-checks (`chip_atomforge_roundtrip`,
 `device_pulse_level_cz`, `memory_statevector`) are registered only when configured with
 `-DQUANTUMN_EMULATOR_SLOW_TESTS=ON`; `ctest -L slow` selects them.
 [Section 5 of the design note](docs/DESIGN.md#5-numerical-checks) says what is compared
@@ -85,7 +86,7 @@ needs a POSIX header. CI covers neither Windows nor MSVC.
 | `--chip <file>` | a qpuforge chip file; give either this or `--preset` |
 | `--preset <name>` | `line5` (a line of 5 qubits) or `gen0_surface17` (a distance-3 surface-code chip); both have fixed couplings |
 | `--materials <file>` | apply a `forge.materials.v0` materials file to the chip. A quality factor changes T1; a gap changes the frequency of every qubit, because the junction resistances stay as they are |
-| `--bench <list>` | any of `ghz`, `rb1q`, `memory`, separated by commas; default `ghz,rb1q`. `memory` needs a surface-code chip. The dielectric-Q sweep always runs; it needs a GHZ circuit on up to five connected qubits |
+| `--bench <list>` | any of `ghz`, `rb1q`, `memory`, separated by commas; default `ghz,rb1q`. `memory` needs a surface-code chip. The dielectric-Q sweep always runs. `ghz` and the sweep need up to five connected qubits; on a chip in separate pieces the run can end with "chip graph is disconnected" although one piece has five |
 | `--seed <n>` | seed of the random numbers, default 1; with the same chip, options and build, the same seed gives the same report |
 | `--out <file>` | where to write the report; default: standard output |
 
@@ -101,7 +102,8 @@ of `rb1q` fails, `fit` says why and the error per Clifford is `null`.
 
 The report holds, in this order: the schema name and the banner; the seed; the commits of
 both libraries (`pins`); where the chip and the materials values come from, with their
-hashes (`provenance`; a preset is an "in-memory design" there, its name is in `device`);
+hashes (`provenance`; a preset is an "in-memory design" there, and `device` holds the
+design's own name, "5-qubit line" for `line5`, not the name given to `--preset`);
 how many values of the materials file were applied (`materials`); the parameter table
 (`device`); the results (`benchmarks`); the dielectric-Q sweep (`sweep_Q_dielectric`); and
 the `assumptions`.
