@@ -70,8 +70,8 @@ with what, and how closely. Two more options are on by default:
 `QUANTUMN_EMULATOR_BUILD_TESTS` (build the tests) and `QUANTUMN_EMULATOR_OPENMP` (use
 OpenMP if it is found; the results do not depend on the number of threads).
 
-Windows is not supported yet: the default build stops at `tests/test_report.cpp`, which
-needs a POSIX header. CI covers neither Windows nor MSVC.
+On Windows the library, the tool and the test programs build with MinGW-w64 (GCC 13), and
+the test programs pass under Wine. MSVC has not been tried, and CI does not cover Windows.
 
 ## Usage
 
