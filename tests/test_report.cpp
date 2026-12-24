@@ -3,12 +3,14 @@
 
 #include "qe_test.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
 #include <string>
 #include <sys/wait.h>
+#include <utility>
 #include <vector>
 
 using namespace quantumn_emulator;
@@ -51,6 +53,29 @@ void test_report_structure() {
     CHECK(g["fidelity_sem"].num() > 0);
     const double diff = std::abs(g["fidelity"].num() - g["density_fidelity"].num());
     CHECKF(diff < 4 * g["fidelity_sem"].num(), "GHZ |F_traj - F_dm| %.4g vs 4 SEM %.4g", diff, 4 * g["fidelity_sem"].num());
+    {   // The GHZ schedule needs no SWAP: on a line the chain fits in either direction. The two placements do not have the
+        // same fidelity, because the qubits differ; the report may use either.
+        const Chip chip = Chip::from_design(line5());
+        const DeviceModel dev = DeviceModel::build(chip);
+        const Emulator emu(chip, dev, NoiseSpec::from(chip, dev));
+        RunConfig dens;
+        dens.backend = Backend::Density;
+        double f_plain = 1, ns_plain = 0;
+        for (const std::vector<int>& placement : {std::vector<int>{0, 1, 2, 3, 4}, std::vector<int>{4, 3, 2, 1, 0}}) {
+            qpuforge::CompileOptions manual;
+            manual.layout = "manual";
+            manual.manual_layout = placement;
+            const Schedule plain = emu.compile(qpuforge::ghz(5), manual);
+            CHECK(plain.prog.n_swaps == 0 && plain.prog.n_cz == 4);
+            f_plain = std::min(f_plain, emu.run(plain, dens).fidelity);
+            ns_plain = plain.prog.duration_ns;
+        }
+        CHECKF(g["density_fidelity"].num() >= f_plain - 1e-12,
+               "GHZ-5 on the 5-qubit line: the report's density fidelity %.4f is below the %.4f of a schedule without SWAPs",
+               g["density_fidelity"].num(), f_plain);
+        CHECKF(g.has("n_swaps") && g["n_swaps"].num() == 0, "GHZ-5 on the 5-qubit line: the report's schedule has SWAPs, or does not state them");
+        CHECK(g.has("duration_ns") && qe_test::rel_close(g["duration_ns"].num(), ns_plain, 1e-9) && g.has("n_cz") && g["n_cz"].num() == 4);
+    }
     const Json& rb = j["benchmarks"]["rb1q"];
     CHECK(rb["fit"].str() == "ok");
     CHECK(rb["backend"].str() == "density");
@@ -76,6 +101,153 @@ void test_report_structure() {
     std::ostringstream dumped;
     j.dump(dumped);
     CHECK(dumped.str().find(QE_TEST_TMPDIR) == std::string::npos);
+}
+
+// A chip made of separate pieces. Its qubits are copies of the 5-qubit line's, and neighbours in a piece are copies of
+// neighbours on the line.
+struct Piece {
+    std::vector<int> like;                       // like[k]: the line's qubit that qubit k of the piece copies
+    std::vector<std::pair<int, int>> couplers;   // between qubits of the piece
+    double C_scale{1.0};                         // coupling capacitance relative to the line's
+};
+
+// order[i]: the qubit, counted through the pieces, that gets index i on the chip. Empty: the order of the pieces.
+qpuforge::ChipDesign chip_of(const qpuforge::ChipDesign& line, const std::vector<Piece>& pieces, const std::vector<int>& order = {}) {
+    qpuforge::ChipDesign D = line;
+    D.qubits.clear();
+    D.couplings.clear();
+    int id = 0;
+    for (const Piece& p : pieces) {
+        const int first = id;
+        for (std::size_t k = 0; k < p.like.size(); ++k) {
+            qpuforge::QubitDesign q = line.qubits[std::size_t(p.like[k])];
+            q.id = id++;
+            q.x_um = 2000.0 * double(k);
+            q.y_um = 8000.0 * double(first);
+            D.qubits.push_back(q);
+        }
+        for (const auto& [a, b] : p.couplers) {
+            qpuforge::CouplingDesign c = line.couplings.front();
+            c.a = first + a;
+            c.b = first + b;
+            c.C_fF *= p.C_scale;
+            D.couplings.push_back(c);
+        }
+    }
+    const std::vector<qpuforge::QubitDesign> q = D.qubits;
+    for (std::size_t i = 0; i < order.size(); ++i) D.qubits[i] = q[std::size_t(order[i])];
+    return D;
+}
+
+// The report compiles its GHZ circuit with two layouts. The one it uses has the fewer SWAPs, and the second one never costs
+// a chip the report that qpuforge's default layout alone gives it.
+void test_ghz_layouts() {
+    const qpuforge::ChipDesign line = line5();
+    const Piece chain5{{0, 1, 2, 3, 4}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}}};
+    const Piece chain7{{0, 1, 0, 1, 0, 1, 0}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}}};
+    const Piece chain12{{0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 8}, {8, 9}, {9, 10}, {10, 11}}};
+    const std::vector<std::pair<int, int>> star4 = {{0, 1}, {0, 2}, {0, 3}}, star5 = {{0, 1}, {0, 2}, {0, 3}, {3, 4}};
+    const std::vector<int> far_apart = {0, 11, 1, 10, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16};   // qubits 0 to 4 on chain12
+    const double slow = 0.02;   // coupling capacitance of a slow coupler, relative to the line's
+    struct Case {
+        const char* name;
+        qpuforge::ChipDesign design;
+    };
+    RunConfig dens;
+    dens.backend = Backend::Density;
+    ReportOptions opt;
+    opt.ghz = true;
+    opt.rb1q = false;
+    opt.sweep = false;
+    opt.ghz_trajectories = 50;
+    std::string msg;
+
+    // A line of five with a sixth qubit beside the middle one, and the last coupler of the line dead, or so weak that its
+    // CZ takes 20 ms.
+    qpuforge::ChipDesign dead_end = chip_of(line, {{{0, 1, 2, 3, 4, 1}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {2, 5}}}}), weak_end = dead_end;
+    dead_end.couplings[3].C_fF = 0;
+    weak_end.couplings[3].C_fF = 1e-6;
+
+    // The report is the one the default layout gives:
+    // - where the trivial layout cannot be routed: it starts on a spare qubit without a coupler, or on a separate pair;
+    // - where neither needs a SWAP, but the placements differ (a line of seven);
+    // - where the trivial layout has the shorter schedule but more SWAPs, and more active qubits than the density backend
+    //   takes: qubits 0 to 4 are far apart on a chain of 12, and the default goes to a star with slow couplers;
+    // - where the trivial layout needs no SWAP but lies across a dead coupler, so that its schedule never ends or takes
+    //   milliseconds.
+    const std::vector<Case> as_default = {
+        {"a spare qubit and a line", chip_of(line, {{{0}, {}}, chain5})},
+        {"a pair and a line", chip_of(line, {{{0, 1}, {{0, 1}}}, chain5})},
+        {"a line of seven", chip_of(line, {chain7})},
+        {"a chain of 12 and a slow star", chip_of(line, {chain12, {{1, 0, 2, 0, 2}, star5, slow}}, far_apart)},
+        {"a line with a dead end", dead_end},
+        {"a line with a weak end", weak_end},
+    };
+    for (const Case& c : as_default) {
+        const Chip chip = Chip::from_design(c.design);
+        const DeviceModel dev = DeviceModel::build(chip);
+        const Emulator emu(chip, dev, NoiseSpec::from(chip, dev));
+        Json j;
+        const bool failed = qe_test::throws([&] { j = run_report(chip, opt); }, &msg);
+        CHECKF(!failed, "%s: no report, '%s'", c.name, msg.c_str());
+        if (failed) continue;
+        const Json& g = j["benchmarks"]["ghz"];
+        const Schedule S = emu.compile(qpuforge::ghz(5));
+        const double f = g["density_fidelity"].num(), f_default = emu.run(S, dens).fidelity;
+        CHECKF(f == f_default, "%s: density fidelity %.4f, with the default layout %.4f", c.name, f, f_default);
+        CHECKF(g["n_swaps"].num() == S.prog.n_swaps && g["n_cz"].num() == S.prog.n_cz && g["duration_ns"].num() == S.prog.duration_ns,
+               "%s: %g SWAPs, %g CZ, %.4g ns in the report; the schedule has %d, %d, %.4g", c.name, g["n_swaps"].num(), g["n_cz"].num(),
+               g["duration_ns"].num(), S.prog.n_swaps, S.prog.n_cz, S.prog.duration_ns);
+    }
+
+    // The report has a schedule without SWAPs:
+    // - where only the trivial layout can be routed: the default starts at the centre of a star that has four qubits;
+    // - where the trivial layout needs no SWAP and the default does, also if its schedule is the longer one (slow couplers).
+    const std::vector<Case> without_swaps = {
+        {"a line and a star of four", chip_of(line, {chain5, {{1, 0, 2, 0}, star4}})},
+        {"a slow line and a star of five", chip_of(line, {{chain5.like, chain5.couplers, slow}, {{1, 0, 2, 0, 2}, star5}})},
+    };
+    for (const Case& c : without_swaps) {
+        Json j;
+        const bool failed = qe_test::throws([&] { j = run_report(Chip::from_design(c.design), opt); }, &msg);
+        CHECKF(!failed, "%s: no report, '%s'", c.name, msg.c_str());
+        if (failed) continue;
+        const Json& g = j["benchmarks"]["ghz"];
+        CHECKF(g["n_swaps"].num() == 0, "%s: a schedule with %g SWAPs", c.name, g["n_swaps"].num());
+    }
+
+    // Both layouts need SWAPs: the report has no more of them than the trivial layout (2 on this star; the default takes 3).
+    {
+        const Chip star = Chip::from_design(chip_of(line, {{{1, 0, 2, 0, 2}, star5}}));
+        const DeviceModel dev = DeviceModel::build(star);
+        qpuforge::CompileOptions trivial;
+        trivial.layout = "trivial";
+        const int swaps = Emulator(star, dev, NoiseSpec::from(star, dev)).compile(qpuforge::ghz(5), trivial).prog.n_swaps;
+        const Json j = run_report(star, opt);
+        const double n = j["benchmarks"]["ghz"]["n_swaps"].num();
+        CHECKF(n > 0 && n <= swaps, "a star of five: a schedule with %g SWAPs, the trivial layout needs %d", n, swaps);
+    }
+
+    // Only the trivial layout can be routed, but it needs more than 20 SWAPs: qubits 0 to 4 are far apart on a chain of
+    // eight, and the default starts at the centre of a star of four. The error is qpuforge's own, as from a direct
+    // compile, or a layout is found that needs few SWAPs.
+    {
+        const Piece chain8{{0, 1, 0, 1, 0, 1, 0, 1}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}}};
+        const Chip scattered = Chip::from_design(chip_of(line, {chain8, {{1, 0, 2, 0}, star4}}, {0, 7, 1, 6, 2, 3, 4, 5, 8, 9, 10, 11}));
+        Json j;
+        const bool failed = qe_test::throws([&] { j = run_report(scattered, opt); }, &msg);
+        if (failed) CHECKF(qe_test::contains(msg, "disconnected"), "a scattered chain and a star of four: message '%s'", msg.c_str());
+        else CHECKF(j["benchmarks"]["ghz"]["n_swaps"].num() <= 3, "a scattered chain and a star of four: %g SWAPs", j["benchmarks"]["ghz"]["n_swaps"].num());
+    }
+
+    // No layout can be routed: the error is qpuforge's own, as from a direct compile.
+    const Chip chip = Chip::from_design(chip_of(line, {{{0, 1, 2, 3, 4}, {}}}));
+    const DeviceModel dev = DeviceModel::build(chip);
+    const Emulator emu(chip, dev, NoiseSpec::from(chip, dev));
+    std::string direct;
+    CHECK(qe_test::throws([&] { (void)emu.compile(qpuforge::ghz(5)); }, &direct));
+    CHECK(qe_test::throws([&] { (void)run_report(chip, opt); }, &msg));
+    CHECKF(msg == direct, "message '%s', from a direct compile '%s'", msg.c_str(), direct.c_str());
 }
 
 void test_placeholder_sidecar() {
@@ -182,6 +354,7 @@ void test_cli_writes_banner() {
 
 int main() {
     test_report_structure();
+    test_ghz_layouts();
     test_placeholder_sidecar();
     test_report_memory();
     test_cli_guards();

@@ -46,6 +46,45 @@ inline qpuforge::ChipDesign preset_design(const std::string& name) {
     throw std::invalid_argument("unknown preset '" + name + "' (known: line5, gen0_surface17)");
 }
 
+// The schedule of the report's GHZ benchmark.
+inline Schedule ghz_schedule(const Emulator& emu, int n) {
+    // ---- Stopgap, begin. Delete everything down to "Stopgap, end" when the qpuforge pin in CMakeLists.txt moves to a
+    // version whose default layout keeps the placement with the fewest SWAPs. The default compile below the stopgap is
+    // then all that is needed; no caller and no test changes.
+    //
+    // At this pin the default layout (compile_detail::auto_layout) places a chain greedily outwards from the centre of
+    // the chip graph and never looks at the SWAPs that result, so on a short line (4 to 6 qubits) the last qubit lands
+    // on the far side: GHZ-5 on the 5-qubit line gets the layout [3,2,1,0,4], 3 SWAPs, 13 CZ and 1055 ns, where the
+    // trivial layout needs no SWAP, 4 CZ and 342 ns. On gen0_surface17 it is the other way round (default: no SWAP;
+    // trivial: 8).
+    //
+    // So the trivial layout is used where it needs fewer SWAPs, or where it is the only one that can be used. Everywhere
+    // else the default compile below decides, as without the stopgap. A chip that has a report without the stopgap keeps
+    // one: the default needs at most 3 SWAPs for a chain of five, and a SWAP adds at most one active qubit, so a layout
+    // with fewer SWAPs has at most 7 and stays within the 10 of the density backend. The same limit of 7 holds where only
+    // the trivial layout can be used: there it can need dozens of SWAPs, and the density runs take minutes.
+    // A layout whose schedule takes a millisecond or more is not used: it has a CZ on a dead coupler (no capacitance in
+    // the chip file), which at this pin is a connection like any other, although its CZ never ends or, through stray
+    // capacitance, takes milliseconds.
+    {
+        const auto routed = [&](const char* layout) -> std::optional<Schedule> {
+            qpuforge::CompileOptions opt;
+            opt.layout = layout;
+            try {
+                Schedule S = emu.compile(qpuforge::ghz(n), opt);
+                if (!(S.prog.duration_ns < 1e6)) return std::nullopt;
+                return S;
+            } catch (const std::runtime_error&) {   // the layout needs qubits from separate pieces of the chip
+                return std::nullopt;
+            }
+        };
+        const std::optional<Schedule> normal = routed("auto"), trivial = routed("trivial");
+        if (trivial && (normal ? trivial->prog.n_swaps < normal->prog.n_swaps : trivial->prog.active.size() <= 7)) return *trivial;
+    }
+    // ---- Stopgap, end.
+    return emu.compile(qpuforge::ghz(n));
+}
+
 // Build the report for a chip that already includes its sidecar, if any.
 inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}) {
     using qpuforge::Json;
@@ -75,7 +114,7 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
 
     Json benches = Json::object();
     if (opt.ghz) {
-        const Schedule S = emu.compile(qpuforge::ghz(ghz_n));
+        const Schedule S = ghz_schedule(emu, ghz_n);
         RunConfig dens;
         dens.backend = Backend::Density;
         dens.seed = opt.seed;
@@ -91,6 +130,9 @@ inline qpuforge::Json run_report(const Chip& chip, const ReportOptions& opt = {}
         g.set("fidelity_sem", t.fidelity_sem);
         g.set("density_fidelity", d.fidelity);
         g.set("trajectories", opt.ghz_trajectories);
+        g.set("n_swaps", S.prog.n_swaps);   // the schedule the fidelity belongs to
+        g.set("n_cz", S.prog.n_cz);
+        g.set("duration_ns", S.prog.duration_ns);
         benches.set("ghz", g);
     }
     if (opt.rb1q) {
