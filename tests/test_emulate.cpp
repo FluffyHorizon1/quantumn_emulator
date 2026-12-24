@@ -183,6 +183,9 @@ void test_check_density() {
     rho.at(3, 3) += 0.002;                     // trace defect of exactly 0.002
     c = check_density(rho);
     CHECKF(std::abs(c.trace_err - 0.002) < 1e-14, "trace_err %.17g, expected 0.002", c.trace_err);
+    rho.at(3, 3) -= 0.004;                     // and a trace of 0.998: lost probability is an error of the same size
+    c = check_density(rho);
+    CHECKF(std::abs(c.trace_err - 0.002) < 1e-14, "trace_err %.17g for a trace of 0.998, expected 0.002", c.trace_err);
     // A valid state passes all three.
     qpuforge::DensityMatrix ok(3);
     ok.set_product_thermal({0.1, 0.2, 0.3});
@@ -215,6 +218,30 @@ void test_traj_vs_density() {
         const qpuforge::NoiseModel ref = qpuforge::noise_model(emu.device().design(), emu.device().report());
         CHECKF(std::abs(d.fidelity - qpuforge::run_density_fidelity(S.prog, ref)) < 1e-12, "%s: vs run_density_fidelity", C.name.c_str());
     }
+}
+
+// ----------------------------------------------------------------------------- the start state with active reset
+// A chip with active reset starts each qubit in |1> with its reset error, not with the thermal population. On the other
+// chips of this file the two are equal, so only this test tells them apart.
+void test_active_reset_start() {
+    qpuforge::ChipDesign D = line5();
+    D.active_reset = true;
+    D.reset_err = 0.05;   // about ten times the thermal population of these qubits
+    const Emulator emu = make_emulator(D);
+    qpuforge::Compiled start;   // no moments: rho is the start state
+    start.n_phys = 5;
+    start.active = {0, 2};
+    start.layout_initial = start.layout_final = start.active;
+    const Result r = run_density(emu, Schedule{start, "start state"}, true, "active-reset start");
+    for (int k = 0; k < 2 && r.rho; ++k) {
+        const double p_thermal = emu.noise().model.p_thermal[std::size_t(start.active[std::size_t(k)])];
+        CHECKF(p_thermal < 0.02, "thermal population %.4f is too close to the reset error for this test", p_thermal);
+        CHECKF(std::abs(r.rho->prob1(k) - 0.05) < 1e-15, "start population %.17g, expected the reset error 0.05", r.rho->prob1(k));
+    }
+    const Schedule S = emu.compile(qpuforge::ghz(3));
+    const qpuforge::NoiseModel ref = qpuforge::noise_model(emu.device().design(), emu.device().report());
+    const double F = run_density(emu, S, true, "GHZ-3 with active reset").fidelity, Fq = qpuforge::run_density_fidelity(S.prog, ref);
+    CHECKF(std::abs(F - Fq) < 1e-12, "GHZ-3 with active reset: F %.15f, run_density_fidelity %.15f", F, Fq);
 }
 
 // ----------------------------------------------------------------------------- determinism across OpenMP thread counts
@@ -391,6 +418,7 @@ int main() {
     test_ideal_compile();
     test_trajectories_are_qpuforge();
     test_traj_vs_density();
+    test_active_reset_start();
     test_threads();
     test_noise_spec_and_guards();
     CHECKF(n_density_runs >= 8, "only %d density runs were checked", n_density_runs);

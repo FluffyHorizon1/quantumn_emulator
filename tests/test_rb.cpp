@@ -153,8 +153,9 @@ void test_control_only() {
 
 // ----------------------------------------------------------------------------------- the EPC standard error is calibrated
 // "Within 3 sigma" is only a check if sigma is right: over independent seeds, (EPC - analytic) / SEM must scatter with
-// unit spread. For 16 seeds the RMS of a calibrated z lies in [0.5, 1.6] with probability 0.999; [0.5, 2] catches a SEM
-// that is 2.5 times too small or 2 times too large. The seeds are fixed, so the outcome is deterministic.
+// unit spread. For 16 seeds the RMS of a calibrated z lies in [0.5, 1.6] with probability 0.999. The seeds are fixed, so
+// the outcome is deterministic: at their RMS of 1.2 the band [0.5, 2] catches a SEM that is 1.7 times too small or 2.5
+// times too large. A factor of 2 too large passes it, so the halving from p to EPC is checked exactly in the loop.
 void test_sem_calibration() {
     qpuforge::ChipDesign D = line3();
     D.err_1q_control = 2e-3;
@@ -165,16 +166,36 @@ void test_sem_calibration() {
     const double epc_expect = (1 - p_expect) / 2;
     const int K = 16;
     double z2 = 0, zsum = 0;
+    std::vector<RBResult> runs;
     for (int k = 0; k < K; ++k) {
         const RBResult r = single_qubit_rb(emu, 1, {2, 10, 25, 50, 100, 200, 400}, 12, 9000 + unsigned(k));
+        // EPC = (1 - p) / 2, so its standard error is half that of p. Exact: a factor of 2 stays inside the band below.
+        CHECK(r.epc == (1 - r.p) / 2 && r.epc_sem == r.p_sem / 2);
         const double z = (r.epc - epc_expect) / r.epc_sem;
         z2 += z * z;
         zsum += z;
+        runs.push_back(r);
     }
     const double rms = std::sqrt(z2 / K), mean = zsum / K;
     std::printf("EPC standard error calibration over %d seeds: RMS z %.3f, mean z %.3f\n", K, rms, mean);
     CHECKF(rms >= 0.5 && rms <= 2.0, "RMS of (EPC - analytic) / SEM is %.3f, outside [0.5, 2]", rms);
     CHECKF(std::abs(mean) < 3.0 / std::sqrt(double(K)), "mean z %.3f: the EPC estimate is biased", mean);
+    // survival_sem is the error of the mean over a length's sequences: the scatter of that mean over the seeds has its
+    // size. The standard deviation of the sequences instead would be sqrt(12) = 3.5 times too large (ratio 0.29).
+    double ratio2 = 0;
+    const std::size_t L = runs[0].survival.size();
+    for (std::size_t i = 0; i < L; ++i) {
+        double m = 0, var = 0, sem2 = 0;
+        for (const auto& r : runs) m += r.survival[i] / K;
+        for (const auto& r : runs) {
+            var += (r.survival[i] - m) * (r.survival[i] - m) / (K - 1);
+            sem2 += r.survival_sem[i] * r.survival_sem[i] / K;
+        }
+        ratio2 += var / sem2 / double(L);
+    }
+    std::printf("survival standard error: scatter over seeds / SEM = %.3f\n", std::sqrt(ratio2));
+    CHECKF(std::sqrt(ratio2) >= 0.7 && std::sqrt(ratio2) <= 1.4, "scatter of the mean survival / survival_sem = %.3f, outside [0.7, 1.4]",
+           std::sqrt(ratio2));
 }
 
 // ----------------------------------------------------------------------------------- full noise: documented sanity band
@@ -352,6 +373,28 @@ void test_guard_bad_covariance() {
     CHECK(!f.ok() && std::isnan(f.p) && std::isnan(f.A) && std::isnan(f.B));
 }
 
+// The residual variance is RSS / (N - 3). Listing every point twice leaves the best fit where it is and doubles RSS and
+// J^T J, so each variance falls by (2N - 3) / (N - 3): 3 for N = 6. With RSS / N it would fall by 2.
+void test_fit_degrees_of_freedom() {
+    const double noise[6] = {4e-3, -5e-3, 3e-3, -2e-3, 5e-3, -4e-3};
+    std::vector<double> x, y;
+    std::size_t i = 0;
+    for (int m : {1, 20, 60, 150, 300, 600}) {
+        x.push_back(m);
+        y.push_back(0.47 * std::pow(0.9931, m) + 0.51 + noise[i++]);
+    }
+    const RBFit once = fit_rb_decay(x, y);
+    std::vector<double> xx(x), yy(y);
+    xx.insert(xx.end(), x.begin(), x.end());
+    yy.insert(yy.end(), y.begin(), y.end());
+    const RBFit twice = fit_rb_decay(xx, yy);
+    CHECK(once.quality == RBFit::Quality::Ok && twice.quality == RBFit::Quality::Ok);
+    CHECKF(std::abs(once.p - twice.p) < 1e-7, "p moved from %.12f to %.12f", once.p, twice.p);
+    const double r_p = std::pow(once.p_sem / twice.p_sem, 2), r_A = std::pow(once.A_sem / twice.A_sem, 2), r_B = std::pow(once.B_sem / twice.B_sem, 2);
+    CHECKF(std::abs(r_p - 3) < 1e-3 && std::abs(r_A - 3) < 1e-3 && std::abs(r_B - 3) < 1e-3, "variance ratios p %.6f A %.6f B %.6f, expected 3",
+           r_p, r_A, r_B);
+}
+
 // A completed run counts every sequence. The rejection path above leaves the counter at zero.
 void test_sequence_counter() {
     const Emulator emu = emulator(line3(), {"all"});
@@ -376,6 +419,7 @@ int main() {
     test_guard_scan_edge();
     test_guard_unphysical_amplitude();
     test_guard_bad_covariance();
+    test_fit_degrees_of_freedom();
     test_sequence_counter();
     test_noiseless();
     test_readout_only();

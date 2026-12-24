@@ -235,6 +235,12 @@ void test_loss_tangent_policy() {
     CHECK(p["use_loss_tangent"].boolean());
     CHECK(p["materials"]["sidecar"]["loss_tangent_opt_in"].boolean());
     CHECK(qe_test::contains(p["materials_in_use"]["Q_dielectric"]["source"].str(), "loss_tangent, provenance assumed"));
+    // The policy also reaches the constructor for an in-memory design and a sidecar file.
+    const Chip mem_off = Chip::from_design_and_sidecar_file(line3(), sc);
+    CHECK(mem_off.materials.applied() == 0 && mem_off.design.Q_dielectric == kChipQ);
+    const Chip mem_on = Chip::from_design_and_sidecar_file(line3(), sc, pol);
+    CHECK(mem_on.materials.applied() == 1 && mem_on.design.Q_dielectric == 1.0 / 2.5e-7);
+    CHECK(mem_on.provenance_json()["use_loss_tangent"].boolean());
 }
 
 // ----------------------------------------------------------------------------------------- malformed inputs
