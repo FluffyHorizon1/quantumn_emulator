@@ -39,7 +39,8 @@ inline std::vector<MemoryPoint> surface_memory(const Chip& chip, const DeviceMod
     if (!noise.design_sha256.empty() && noise.design_sha256 != emulate_detail::design_hash(dev.design()))
         throw std::invalid_argument("surface_memory: the NoiseSpec was made for another chip, or for other materials values");
     {   // A NoiseModel set by hand has no design hash, so the check above does not see it. qpuforge indexes these
-        // per-qubit vectors by physical qubit without a bounds check.
+        // per-qubit vectors by physical qubit without a bounds check. All six must fit the chip, as for Emulator, also
+        // P1_init, which the Pauli-frame sampler does not read.
         const std::size_t n = dev.report().q.size();
         const qpuforge::NoiseModel& m = noise.model;
         if (m.T1_ns.size() != n || m.Tphi_ns.size() != n || m.p_thermal.size() != n || m.P1_init.size() != n || m.ro01.size() != n ||

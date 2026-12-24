@@ -13,6 +13,7 @@
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 using namespace quantumn_emulator;
 
@@ -134,7 +135,8 @@ void test_guards() {
     std::string msg;
     CHECK(qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, noise_other, {1}, 4, 1); }, &msg));
     CHECK(qe_test::contains(msg, "NoiseSpec was made for another chip"));
-    // The chip against a DeviceModel and a NoiseSpec that agree with each other: only the chip/device guard refuses.
+    // The chip against a DeviceModel and a NoiseSpec that agree with each other. Of surface_memory's own guards only the
+    // chip/device one refuses this; without it qpuforge would, with another message, so the message is checked.
     CHECK(qe_test::throws([&] { (void)surface_memory(b.chip, dev_other, noise_other, {1}, 4, 1); }, &msg));
     CHECKF(qe_test::contains(msg, "DeviceModel was built from a different chip"), "message '%s'", msg.c_str());
     // A NoiseModel set by hand has no design hash. With another chip's per-qubit vectors it is refused: qpuforge
@@ -146,6 +148,22 @@ void test_guards() {
     CHECKF(qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, hand, {1}, 4, 1); }, &hand_msg),
            "a hand-set NoiseSpec for %zu qubits was accepted on a chip of %zu", hand.model.T1_ns.size(), b.dev.report().q.size());
     CHECKF(qe_test::contains(hand_msg, "qubit count"), "message '%s'", hand_msg.c_str());
+    // One vector at a time, too short and too long: each of the six is compared with the chip's qubit count.
+    using Model = qpuforge::NoiseModel;
+    const std::vector<std::pair<const char*, std::vector<double> Model::*>> vectors = {
+        {"T1_ns", &Model::T1_ns},     {"Tphi_ns", &Model::Tphi_ns}, {"p_thermal", &Model::p_thermal},
+        {"P1_init", &Model::P1_init}, {"ro01", &Model::ro01},       {"ro10", &Model::ro10},
+    };
+    for (const auto& v : vectors)
+        for (const std::size_t size : {std::size_t(16), std::size_t(18)}) {
+            hand.model = b.noise.model;
+            (hand.model.*v.second).resize(size, 0.0);
+            CHECKF(qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, hand, {1}, 4, 1); }, &hand_msg) && qe_test::contains(hand_msg, "qubit count"),
+                   "a hand-set NoiseSpec with %s for %zu qubits was accepted on a chip of 17", v.first, size);
+        }
+    // With the chip's own sizes a hand-set NoiseSpec is accepted.
+    hand.model = b.noise.model;
+    CHECKF(!qe_test::throws([&] { (void)surface_memory(b.chip, b.dev, hand, {1}, 4, 1); }, &hand_msg), "message '%s'", hand_msg.c_str());
 }
 
 // d=3, three rounds: the Pauli frame and qpuforge's state-vector memory agree within 4 combined SEM.
