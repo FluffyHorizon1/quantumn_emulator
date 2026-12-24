@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <sys/wait.h>
@@ -18,15 +19,48 @@ using qpuforge::Json;
 
 namespace {
 
-qpuforge::ChipDesign line5() {
-    return preset_design("line5");
+// The two presets, generated once: qpuforge's inverse design takes about 0.6 s for the line and 2.5 s for gen0.
+const qpuforge::ChipDesign& line5() {
+    static const qpuforge::ChipDesign D = preset_design("line5");
+    return D;
+}
+const qpuforge::ChipDesign& gen0() {
+    static const qpuforge::ChipDesign D = preset_design("gen0_surface17");
+    return D;
 }
 
-std::vector<std::string> keys_of(const Json& o) {
-    std::vector<std::string> k;
+using Keys = std::vector<std::string>;
+
+Keys keys_of(const Json& o) {
+    Keys k;
     for (const auto& kv : o.items()) k.push_back(kv.first);
     return k;
 }
+
+std::string text_of(const Json& j) {
+    std::ostringstream os;
+    j.dump(os);
+    return os.str();
+}
+
+bool parse(const std::string& text, Json& j) {
+    try {
+        j = Json::parse(text);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+// Every report has all of these, also where a benchmark or the sweep was not asked for.
+const Keys& top_level_keys() {
+    static const Keys k = {"schema", "banner",     "seed",               "pins",       "provenance", "materials",
+                           "device", "benchmarks", "sweep_Q_dielectric", "assumptions"};
+    return k;
+}
+
+// sha256 of tests/data/materials-values.json (also pinned in test_chip.cpp)
+const char* kValuesSha = "6fbd58823862a819bdf42cc3d45a6847ef8a5b94d7104fab0e84d8d7973ce77e";
 
 void test_report_structure() {
     ReportOptions opt;
@@ -38,9 +72,8 @@ void test_report_structure() {
     opt.ghz_trajectories = 400;
     const Json j = run_report(Chip::from_design(line5()), opt);
 
-    const std::vector<std::string> top = {"schema", "banner", "seed", "pins", "provenance", "materials", "device", "benchmarks",
-                                           "sweep_Q_dielectric", "assumptions"};
-    CHECK(keys_of(j) == top);
+    CHECK(keys_of(j) == top_level_keys());
+    CHECK(line5().qubits.size() == 5 && line5().architecture == "fixed-coupling-cz");
     CHECK(j["banner"].str() == "model-based estimate, not a measurement");
     CHECK(j["schema"].str() == "quantumn_emulator.report.v0");
     CHECK(j["pins"]["atomforge"]["commit"].str() == dependency_pins().atomforge_commit);
@@ -129,7 +162,7 @@ void test_sweep_gen0() {
     opt.memory = false;
     opt.sweep = true;
     opt.ghz_trajectories = 50;
-    const Json j = run_report(Chip::from_design(preset_design("gen0_surface17")), opt);
+    const Json j = run_report(Chip::from_design(gen0()), opt);
     const Json& sw = j["sweep_Q_dielectric"];
     CHECK(sw.size() == 3);
     for (std::size_t i = 1; i < sw.size(); ++i) {
@@ -334,12 +367,14 @@ void test_cli_guards() {
     std::string err, out;
     CHECK(cli("", &err, &out) == 2);
     CHECKF(qe_test::contains(err, "usage:"), "usage text '%s'", err.c_str());
-    CHECK(cli("--help", &err, &out) == 0);
-    CHECKF(qe_test::contains(out, "usage:"), "help stdout '%s'", out.c_str());
-    CHECK(!qe_test::contains(err, "usage:"));
+    for (const char* help : {"--help", "-h", "help"}) {
+        const int rc = cli(help, &err, &out);
+        CHECKF(rc == 0 && qe_test::contains(out, "usage:"), "%s: exit code %d, stdout '%s'", help, rc, out.c_str());
+        CHECKF(err.empty(), "%s: stderr '%s'", help, err.c_str());
+    }
     CHECK(cli("run --not-a-flag", &err) == 2);
     CHECKF(qe_test::contains(err, "unknown option"), "message '%s'", err.c_str());
-    CHECK(cli("run --chip " + qe_test::tmp_path("no-such-chip.json"), &err) == 1);
+    CHECK(cli("run --chip \"" + qe_test::tmp_path("no-such-chip.json") + "\"", &err) == 1);
     CHECKF(qe_test::contains(err, "cannot open"), "message '%s'", err.c_str());
     CHECK(cli("dance", &err) == 2);
     CHECK(cli("run --preset line5 --bench ,", &err) == 2);
@@ -352,7 +387,7 @@ void test_cli_guards() {
 
 void test_cli_seed_and_files() {
     const std::string chip = qe_test::tmp_path("line5.json");
-    qpuforge::save_design(preset_design("line5"), chip);
+    qpuforge::save_design(line5(), chip);
     const std::string out = qe_test::tmp_path("cli_chip_report.json");
     std::string err;
     const std::string side = qe_test::data_path("materials-contract-CuAu.json");
@@ -376,7 +411,8 @@ void test_report_memory() {
     opt.sweep = false;
     opt.memory = true;
     opt.seed = 5;   // not the default
-    const Json j = run_report(Chip::from_design(preset_design("gen0_surface17")), opt);
+    const Chip chip = Chip::from_design(gen0());
+    const Json j = run_report(chip, opt);
     CHECK(j["benchmarks"].has("memory"));
     CHECK(!j["benchmarks"].has("ghz") && !j["benchmarks"].has("rb1q"));
     const Json& pts = j["benchmarks"]["memory"]["points"];
@@ -392,30 +428,289 @@ void test_report_memory() {
     CHECKF(pts[0]["sem"].num() < 0.1 * pts[0]["p_logical"].num() && pts[1]["sem"].num() < 0.1 * pts[1]["p_logical"].num(),
            "memory benchmark with %g shots: a standard error above a tenth of its value (%.2g of %.4g, %.2g of %.4g)", shots,
            pts[0]["sem"].num(), pts[0]["p_logical"].num(), pts[1]["sem"].num(), pts[1]["p_logical"].num());
+    // The points are surface_memory's own, for the shot count and the seed the report states.
+    const DeviceModel dev = DeviceModel::build(chip);
+    const std::vector<MemoryPoint> direct = surface_memory(chip, dev, NoiseSpec::from(chip, dev), {1, 3}, long(shots), opt.seed);
+    CHECK(keys_of(j["benchmarks"]["memory"]) == Keys({"basis", "shots", "points"}) && j["benchmarks"]["memory"]["basis"].str() == "Z");
+    for (std::size_t i = 0; i < pts.size() && i < direct.size(); ++i) {
+        CHECK(keys_of(pts[i]) == Keys({"d", "rounds", "p_logical", "sem", "eps_per_round"}) && pts[i]["d"].num() == 3);
+        CHECKF(pts[i]["p_logical"].num() == direct[i].p_logical && pts[i]["sem"].num() == direct[i].sem &&
+                   pts[i]["eps_per_round"].num() == direct[i].eps_per_round,
+               "memory point %zu: P_L %.5f +- %.5f, eps %.4e; surface_memory with the stated %g shots gives %.5f +- %.5f, eps %.4e", i,
+               pts[i]["p_logical"].num(), pts[i]["sem"].num(), pts[i]["eps_per_round"].num(), shots, direct[i].p_logical, direct[i].sem,
+               direct[i].eps_per_round);
+    }
 }
 
 void test_cli_writes_banner() {
     const std::string out = qe_test::tmp_path("report.json");
     std::string err;
-    const int rc = cli("run --preset line5 --bench ghz --seed 3 --out " + out, &err);
+    const int rc = cli("run --preset line5 --bench ghz --seed 3 --out \"" + out + "\"", &err);
     CHECKF(rc == 0, "cli failed: %s", err.c_str());
     const Json j = Json::parse(qe_test::slurp(out));
     CHECK(j["banner"].str() == "model-based estimate, not a measurement");
-    CHECK(j["benchmarks"].has("ghz"));
+    CHECK(keys_of(j["benchmarks"]) == Keys({"ghz"}));
     CHECK(j["sweep_Q_dielectric"].size() == 3);
     CHECK(j["sweep_Q_dielectric"][0]["provenance"].str() == "assumed");
+}
+
+// ----------------------------------------------------------------------------- the report holds the library's results
+// run_report copies results and computes none. Every block is compared with the call that produces it, for the same
+// inputs: a block that drops a field, repeats another quantity, or ignores an option fails here.
+void test_report_is_the_librarys_results() {
+    const Chip chip = Chip::from_design(line5());
+    const DeviceModel dev = DeviceModel::build(chip);
+    const Emulator emu(chip, dev, NoiseSpec::from(chip, dev));
+    ReportOptions opt;
+    opt.seed = 3;
+    opt.ghz = true;
+    opt.rb1q = true;
+    opt.memory = false;
+    opt.sweep = true;
+    opt.ghz_trajectories = 300;   // not the default
+    opt.q_range = Range{2e5, 8e5, 2.5e6, "test range of assumed dielectric Q"};
+    const Json j = run_report(chip, opt);
+
+    // The structure below the top level.
+    CHECK(text_of(j["pins"]) == text_of(pins_json()));
+    CHECK(keys_of(j["pins"]) == Keys({"quantumn_emulator_version", "atomforge", "qpuforge"}));
+    CHECK(keys_of(j["pins"]["atomforge"]) == Keys({"commit", "version"}) && keys_of(j["pins"]["qpuforge"]) == Keys({"commit", "version"}));
+    CHECK(keys_of(j["materials"]) == Keys({"applied", "skipped", "summary"}));
+    CHECK(keys_of(j["benchmarks"]) == Keys({"ghz", "rb1q"}));
+    const Json& g = j["benchmarks"]["ghz"];
+    const Json& r = j["benchmarks"]["rb1q"];
+    CHECK(keys_of(g) == Keys({"n", "fidelity", "fidelity_sem", "density_fidelity", "trajectories", "n_swaps", "n_cz", "duration_ns"}));
+    CHECK(keys_of(r) == Keys({"phys_qubit", "fit", "backend", "epc", "epc_sem", "A", "B", "p"}));
+
+    // The device table and the provenance block are the DeviceModel's and the Chip's own, with the chip's hash.
+    CHECK(text_of(j["device"]) == text_of(dev.parameters_json()));
+    CHECK(text_of(j["provenance"]) == text_of(chip.provenance_json()));
+    CHECK(chip.chip_sha256.size() == 64 && j["provenance"]["chip_sha256"].str() == chip.chip_sha256);
+
+    // GHZ: the trajectory estimate with its own standard error at this seed, and the density value.
+    const Schedule S = ghz_schedule(emu, 5);
+    RunConfig traj;
+    traj.trajectories = opt.ghz_trajectories;
+    traj.shots_per_traj = 0;
+    traj.seed = opt.seed;
+    const Result t = emu.run(S, traj);
+    RunConfig dens;
+    dens.backend = Backend::Density;
+    const Result d = emu.run(S, dens);
+    CHECKF(g["fidelity"].num() == t.fidelity && g["fidelity_sem"].num() == t.fidelity_sem,
+           "GHZ %.6f +- %.6f; the emulator gives %.6f +- %.6f for this schedule, seed and trajectory count", g["fidelity"].num(),
+           g["fidelity_sem"].num(), t.fidelity, t.fidelity_sem);
+    CHECK(g["density_fidelity"].num() == d.fidelity && t.fidelity != d.fidelity);
+    CHECK(g["n"].num() == 5 && g["trajectories"].num() == opt.ghz_trajectories);
+    traj.seed = opt.seed + 1;
+    CHECK(emu.run(S, traj).fidelity != t.fidelity);   // so the equality above shows the seed reached the sampler
+
+    // RB: the fit's error per Clifford and its standard error, not the device table's per-gate error.
+    RBOptions rbopt;
+    rbopt.backend = Backend::Density;
+    const double err_1q = dev.report().q[0].err_1q;
+    const RBResult rb = single_qubit_rb(emu, 0, rb_lengths_resolving(err_1q), 8, opt.seed, rbopt);
+    CHECK(rb.fit_ok && r["fit"].str() == rb.fit_quality && r["phys_qubit"].num() == 0);
+    CHECKF(r["epc"].num() == rb.epc && r["epc_sem"].num() == rb.epc_sem && rb.epc_sem > 0,
+           "rb1q EPC %.6e +- %.2e; single_qubit_rb gives %.6e +- %.2e", r["epc"].num(), r["epc_sem"].num(), rb.epc, rb.epc_sem);
+    CHECK(r["A"].num() == rb.A && r["B"].num() == rb.B && r["p"].num() == rb.p && rb.epc != err_1q);
+
+    // Sweep: the range that was asked for, and each row computed at the Q it states.
+    const Json& sw = j["sweep_Q_dielectric"];
+    const double qs[3] = {opt.q_range.lo, opt.q_range.nominal, opt.q_range.hi};
+    CHECK(sw.size() == 3);
+    for (std::size_t i = 0; i < 3 && i < sw.size(); ++i) {
+        CHECK(keys_of(sw[i]) == Keys({"Q_dielectric", "provenance", "reason", "mean_T1_us", "ghz_fidelity"}));
+        CHECKF(sw[i]["Q_dielectric"].num() == qs[i], "sweep row %zu is at Q %.3g, the range asks for %.3g", i, sw[i]["Q_dielectric"].num(), qs[i]);
+        CHECK(sw[i]["provenance"].str() == "assumed" && sw[i]["reason"].str() == opt.q_range.reason);
+        qpuforge::ChipDesign D = chip.design;
+        D.Q_dielectric = qs[i];
+        const Chip c = Chip::from_design(D);
+        const DeviceModel dv = DeviceModel::build(c);
+        const Emulator e(c, dv, NoiseSpec::from(c, dv));
+        const double f = e.run(ghz_schedule(e, 5), dens).fidelity;
+        CHECKF(sw[i]["mean_T1_us"].num() == dv.report().mean_T1_us && sw[i]["ghz_fidelity"].num() == f,
+               "sweep row at Q %.3g: T1 %.4f us and GHZ %.6f; a device model at that Q gives %.4f us and %.6f", qs[i],
+               sw[i]["mean_T1_us"].num(), sw[i]["ghz_fidelity"].num(), dv.report().mean_T1_us, f);
+    }
+
+    // Assumptions: the banner, the placeholder rule, the reason given for the range, and what the sweep holds.
+    const Json& as = j["assumptions"];
+    CHECKF(as.size() == 4, "%zu assumptions recorded", as.size());
+    if (as.size() == 4) {
+        CHECK(as[0].str() == "model-based estimate, not a measurement" && qe_test::contains(as[1].str(), "placeholders are skipped"));
+        CHECK(as[2].str() == opt.q_range.reason && qe_test::contains(as[3].str(), "the full noise model and the same schedule") &&
+              qe_test::contains(as[3].str(), "need not rise with Q"));
+    }
+}
+
+// A sidecar that applies values: the count is not always "0 applied", and the sidecar is named by base name and hash.
+void test_applied_sidecar() {
+    const Chip chip = Chip::from_design_and_sidecar_file(line5(), qe_test::data_path("materials-values.json"));
+    ReportOptions opt;
+    opt.ghz = opt.rb1q = opt.memory = opt.sweep = false;
+    const Json j = run_report(chip, opt);
+    CHECKF(j["materials"]["applied"].num() == 2 && j["materials"]["skipped"].num() == 1 && j["materials"]["summary"].str() == "2 applied, 1 skipped",
+           "materials block '%s' for a sidecar that applies 2 values and skips 1", j["materials"]["summary"].str().c_str());
+    CHECK(j["provenance"]["sidecar_source"].str() == "materials-values.json" && j["provenance"]["sidecar_sha256"].str() == kValuesSha);
+    CHECK(j["device"]["chip_wide"]["Q_dielectric"].num() == 1e6 && j["device"]["chip_wide"]["junction_gap_ueV"].num() == 190);
+    CHECK(keys_of(j) == top_level_keys());
+    CHECK(keys_of(j["benchmarks"]).empty() && j["sweep_Q_dielectric"].size() == 0 && j["assumptions"].size() == 3);
+}
+
+// A chip with fewer than five qubits: the GHZ circuit uses all of them, in the benchmark and in the sweep.
+void test_small_chip() {
+    ReportOptions opt;
+    opt.ghz_trajectories = 50;
+    const Json j = run_report(Chip::from_design(chip_of(line5(), {{{0, 1, 2}, {{0, 1}, {1, 2}}}})), opt);
+    CHECK(j["benchmarks"]["ghz"]["n"].num() == 3 && j["sweep_Q_dielectric"].size() == 3);
+}
+
+// Gate errors that the longest RB sequences do not resolve: the fit fails, and the report states no number for it.
+void test_failed_rb_fit() {
+    qpuforge::ChipDesign D = line5();
+    D.err_1q_control = 0;
+    D.t_1q_ns = 1;
+    ReportOptions opt;
+    opt.ghz = opt.sweep = false;
+    opt.rb1q = true;
+    const Chip chip = Chip::from_design(D);
+    const Json j = run_report(chip, opt);
+    const Json& r = j["benchmarks"]["rb1q"];
+    const DeviceModel dev = DeviceModel::build(chip);
+    RBOptions dens;
+    dens.backend = Backend::Density;
+    const Emulator emu(chip, dev, NoiseSpec::from(chip, dev));
+    const RBResult rb = single_qubit_rb(emu, 0, rb_lengths_resolving(dev.report().q[0].err_1q), 8, opt.seed, dens);
+    CHECKF(!rb.fit_ok && r["fit"].str() == rb.fit_quality, "RB at an error_1q of %.2g: the report says '%s', single_qubit_rb '%s'",
+           j["device"]["qubits"][0]["error_1q"].num(), r["fit"].str().c_str(), rb.fit_quality.c_str());
+    for (const char* k : {"epc", "epc_sem", "A", "B", "p"}) CHECKF(r.has(k) && r[k].is_null(), "the report states %s for a failed RB fit", k);
+}
+
+void test_library_guards() {
+    const Chip chip = Chip::from_design(line5());
+    ReportOptions opt;
+    opt.ghz = opt.rb1q = opt.memory = false;
+    opt.sweep = true;
+    for (const Range& bad : {Range{1e6, 3e5, 3e6, "x"}, Range{3e5, 1e6, 1e6, "x"}, Range{0, 1e6, 3e6, "x"}, Range{-1, 1e6, 3e6, "x"},
+                             Range{3e5, std::nan(""), 3e6, "x"}}) {
+        opt.q_range = bad;
+        std::string msg;
+        CHECKF(qe_test::throws([&] { (void)run_report(chip, opt); }, &msg) && qe_test::contains(msg, "0 < lo < nominal < hi"),
+               "the range %g / %g / %g was accepted (message '%s')", bad.lo, bad.nominal, bad.hi, msg.c_str());
+    }
+    std::string msg;
+    opt.sweep = false;   // the range is not used, so the last bad one does no harm
+    CHECKF(!qe_test::throws([&] { (void)run_report(chip, opt); }, &msg), "a report without the sweep: '%s'", msg.c_str());
+    CHECK(qe_test::throws([] { (void)preset_design("line7"); }, &msg));
+    CHECKF(qe_test::contains(msg, "unknown preset 'line7'"), "message '%s'", msg.c_str());
+}
+
+// ----------------------------------------------------------------------------- the command-line tool
+// The 5-qubit line as a chip file: a run of the tool with it does not repeat the inverse design, as --preset line5 does.
+std::string line5_file() {
+    const std::string path = qe_test::tmp_path("line5.json");
+    qpuforge::save_design(line5(), path);
+    return path;
+}
+
+void test_cli_more_guards() {
+    std::string err, out;
+    CHECK(cli("run", &err, &out) == 2);   // neither --chip nor --preset
+    CHECKF(qe_test::contains(err, "exactly one of --chip and --preset") && out.empty(), "message '%s'", err.c_str());
+    CHECK(cli("run --chip a.json --preset line5", &err, &out) == 2);
+    CHECKF(qe_test::contains(err, "exactly one of --chip and --preset") && out.empty(), "message '%s'", err.c_str());
+    CHECK(cli("dance", &err, &out) == 2);
+    CHECKF(qe_test::contains(err, "unknown command 'dance'") && out.empty(), "message '%s'", err.c_str());
+    CHECK(cli("run --preset", &err, &out) == 2);   // a flag without its value
+    CHECKF(qe_test::contains(err, "--preset needs a value") && out.empty(), "message '%s'", err.c_str());
+    CHECK(cli("run --preset line5 --bench ghz,typo", &err, &out) == 2);
+    CHECKF(qe_test::contains(err, "unknown benchmark 'typo'") && out.empty(), "message '%s'", err.c_str());
+    CHECK(cli("run --preset line7 --bench ghz", &err, &out) == 1);
+    CHECKF(qe_test::contains(err, "unknown preset 'line7'") && out.empty(), "message '%s'", err.c_str());
+    const int rc = cli("run --chip \"" + line5_file() + "\" --bench ghz --out \"" + qe_test::tmp_path("no-such-dir/report.json") + "\"", &err, &out);
+    CHECKF(rc == 1 && qe_test::contains(err, "cannot write") && out.empty(), "exit code %d, message '%s'", rc, err.c_str());
+}
+
+// Without --out the report is printed on stdout, and it is the file --out writes. Each benchmark that is named runs,
+// and no other.
+void test_cli_stdout_and_benches() {
+    std::string err, out, out2;
+    const std::string line = "run --chip \"" + line5_file() + "\"", args = line + " --bench rb1q --seed 2";
+    CHECK(cli(args, &err, &out) == 0);
+    CHECKF(err.empty(), "stderr '%s'", err.c_str());
+    Json j;
+    CHECKF(parse(out, j), "stdout is not a JSON document (%zu bytes)", out.size());
+    if (parse(out, j)) {
+        CHECK(out.back() == '\n' && j["banner"].str() == "model-based estimate, not a measurement" && j["seed"].num() == 2);
+        CHECK(keys_of(j["benchmarks"]) == Keys({"rb1q"}) && j["benchmarks"]["rb1q"]["fit"].str() == "ok");
+        CHECK(j["sweep_Q_dielectric"].size() == 3);   // the sweep does not depend on the benchmarks
+    }
+    const std::string path = qe_test::tmp_path("cli_stdout_twin.json");
+    std::ofstream(path) << std::string(2 * out.size(), 'x');   // an older, longer file
+    CHECK(cli(args + " --out \"" + path + "\"", &err, &out2) == 0 && out2.empty());
+    CHECK(!out.empty() && qe_test::slurp(path) == out);   // the same bytes
+
+    // --bench memory runs when it is named: on a chip that is not a surface code the run then fails with qpuforge's
+    // refusal, and prints no report. (The memory numbers themselves are checked in test_report_memory.)
+    int rc = cli(line + " --bench memory", &err, &out2);
+    CHECKF(rc == 1 && qe_test::contains(err, "not a surface-code layout") && out2.empty(), "exit code %d, message '%s'", rc, err.c_str());
+    rc = cli(line + " --bench memory --out \"" + path + "\"", &err, &out2);
+    CHECKF(rc == 1 && qe_test::slurp(path) == out, "exit code %d; a run that fails leaves the older report as it was", rc);
+}
+
+// --preset with --materials and nothing else: the sidecar is applied to the preset that was named, also in the sweep, and is
+// named by base name and content hash only. Everything not given on the command line has its default.
+void test_cli_preset_with_sidecar() {
+    std::string err, out;
+    const std::string side = qe_test::data_path("materials-values.json");
+    CHECK(cli("run --preset gen0_surface17 --materials \"" + side + "\"", &err, &out) == 0);
+    Json j;
+    CHECKF(parse(out, j), "stdout is not a JSON document (%zu bytes)", out.size());
+    if (!parse(out, j)) return;
+    CHECKF(j["materials"]["summary"].str() == "2 applied, 1 skipped", "materials '%s' with --preset and --materials", j["materials"]["summary"].str().c_str());
+    CHECK(j["provenance"]["sidecar_source"].str() == "materials-values.json" && j["provenance"]["sidecar_sha256"].str() == kValuesSha);
+    CHECK(j["device"]["chip"]["n_qubits"].num() == 17 && j["device"]["chip_wide"]["Q_dielectric"].num() == 1e6);
+    const Json &g = j["benchmarks"]["ghz"], &sw = j["sweep_Q_dielectric"];
+    CHECK(keys_of(j["benchmarks"]) == Keys({"ghz", "rb1q"}) && j["seed"].num() == 1 && g["trajectories"].num() == 400);
+    CHECK(ReportOptions{}.seed == 1);   // the library's default is the tool's
+    const double f_sweep = sw[1]["ghz_fidelity"].num(), f = g["density_fidelity"].num();
+    CHECKF(sw.size() == 3 && sw[1]["Q_dielectric"].num() == 1e6 && qe_test::rel_close(f_sweep, f, 1e-12),
+           "the sidecar's Q is 1e6: the sweep's second row is at Q %.3g with ghz_fidelity %.4f, the benchmark has %.4f",
+           sw[1]["Q_dielectric"].num(), f_sweep, f);
+    CHECKF(out.find(QE_TEST_DATA_DIR) == std::string::npos && out.find(QE_TEST_TMPDIR) == std::string::npos, "a directory name is in the output");
+}
+
+// A report that lacks a field makes qpuforge::Json throw where the test reads it. That is a failed check with its
+// message, not an abort that loses the failures already printed, and the remaining tests still run.
+template <class Test>
+void run(const char* name, Test&& test) {
+    try {
+        test();
+    } catch (const std::exception& e) {
+        std::printf("FAIL %s: unexpected exception: %s\n", name, e.what());
+        ++qe_test::failures();
+    }
 }
 
 } // namespace
 
 int main() {
-    test_report_structure();
-    test_sweep_gen0();
-    test_ghz_layouts();
-    test_placeholder_sidecar();
-    test_report_memory();
-    test_cli_guards();
-    test_cli_seed_and_files();
-    test_cli_writes_banner();
+    run("test_report_structure", test_report_structure);
+    run("test_sweep_gen0", test_sweep_gen0);
+    run("test_ghz_layouts", test_ghz_layouts);
+    run("test_placeholder_sidecar", test_placeholder_sidecar);
+    run("test_report_memory", test_report_memory);
+    run("test_cli_guards", test_cli_guards);
+    run("test_cli_seed_and_files", test_cli_seed_and_files);
+    run("test_cli_writes_banner", test_cli_writes_banner);
+    run("test_report_is_the_librarys_results", test_report_is_the_librarys_results);
+    run("test_applied_sidecar", test_applied_sidecar);
+    run("test_small_chip", test_small_chip);
+    run("test_failed_rb_fit", test_failed_rb_fit);
+    run("test_library_guards", test_library_guards);
+    run("test_cli_more_guards", test_cli_more_guards);
+    run("test_cli_stdout_and_benches", test_cli_stdout_and_benches);
+    run("test_cli_preset_with_sidecar", test_cli_preset_with_sidecar);
     return qe_test::finish("report");
 }
