@@ -123,10 +123,12 @@ The surface-code memory uses another model, qpuforge's Pauli-frame sampler:
   only in the counts of a trajectory run, and the GHZ run of a report takes no counts.
   The number also depends on where the compiler places the circuit on the chip: every SWAP
   adds gates and time. A report compiles the circuit with qpuforge's default layout and
-  with the trivial one (qubit k of the circuit on qubit k of the chip). It uses the
-  schedule with fewer SWAPs, and the default one if both need the same number. A layout
-  that cannot be routed, or whose schedule takes a millisecond or more because it crosses
-  a dead coupler, does not count. It looks no further, so a better placement may exist.
+  with the trivial one (qubit k of the circuit on qubit k of the chip). It uses the trivial
+  one where that needs fewer SWAPs and its schedule is not the longer one. A layout that
+  cannot be routed, or whose schedule takes 50 microseconds or more, as across a dead
+  coupler, does not count; if that leaves only the trivial one, it is used with at most two
+  active qubits more than the circuit has. In every other case the default layout stays,
+  with its result or its error. It looks no further, so a better placement may exist.
   The report states `n_swaps`, `n_cz` and `duration_ns` of that schedule beside the
   fidelity, and `ghz_schedule` returns it. `Emulator::run` on the circuit itself uses the
   default layout alone: for five qubits on the preset `line5` that schedule has SWAPs, and

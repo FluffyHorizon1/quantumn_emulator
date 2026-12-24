@@ -196,7 +196,8 @@ if(QUANTUMN_EMULATOR_BUILD_TESTS)
   if(CMAKE_GENERATOR MATCHES "^(Ninja|Unix Makefiles)$")   # the test needs the build tool's dry run
     add_test(NAME tool_without_tests
              COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR} -DBINARY_DIR=${QE_TEST_TMPDIR}/without_tests
-                     -DGENERATOR=${CMAKE_GENERATOR} -DCXX_COMPILER=${CMAKE_CXX_COMPILER} -DATOMFORGE_DIR=${atomforge_SOURCE_DIR}
+                     -DGENERATOR=${CMAKE_GENERATOR} -DMAKE_PROGRAM=${CMAKE_MAKE_PROGRAM} -DCXX_COMPILER=${CMAKE_CXX_COMPILER}
+                     -DCXX_COMPILER_ARG1=${CMAKE_CXX_COMPILER_ARG1} -DATOMFORGE_DIR=${atomforge_SOURCE_DIR}
                      -DQPUFORGE_DIR=${qpuforge_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/tool_without_tests.cmake)
     set_tests_properties(tool_without_tests PROPERTIES LABELS "unit" TIMEOUT 120)
   endif()

@@ -242,14 +242,23 @@ void test_ghz_layouts() {
     qpuforge::ChipDesign dead_end = chip_of(line, {{{0, 1, 2, 3, 4, 1}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {2, 5}}}}), weak_end = dead_end;
     dead_end.couplings[3].C_fF = 0;
     weak_end.couplings[3].C_fF = 1e-6;
+    // The same chip with the couplings of gen0_surface17 (3 MHz), and a last coupler of 2 % of the others' strength: one CZ
+    // on it takes longer than the default layout's whole schedule.
+    qpuforge::GenSpec gentle;
+    gentle.topology = "line";
+    gentle.rows = 1;
+    gentle.cols = 5;
+    gentle.g = 0.003;
+    qpuforge::ChipDesign slow_end = chip_of(qpuforge::generate(gentle), {{{0, 1, 2, 3, 4, 1}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {2, 5}}}});
+    slow_end.couplings[3].C_fF *= 0.02;
 
     // The report is the one the default layout gives:
     // - where the trivial layout cannot be routed: it starts on a spare qubit without a coupler, or on a separate pair;
     // - where neither needs a SWAP, but the placements differ (a line of seven);
     // - where the trivial layout has the shorter schedule but more SWAPs, and more active qubits than the density backend
     //   takes: qubits 0 to 4 are far apart on a chain of 12, and the default goes to a star with slow couplers;
-    // - where the trivial layout needs no SWAP but lies across a dead coupler, so that its schedule never ends or takes
-    //   milliseconds.
+    // - where the trivial layout needs fewer SWAPs but has the longer schedule: across a dead coupler, where it never ends
+    //   or takes milliseconds, and across weak ones.
     const std::vector<Case> as_default = {
         {"a spare qubit and a line", chip_of(line, {{{0}, {}}, chain5}), true},
         {"a pair and a line", chip_of(line, {{{0, 1}, {{0, 1}}}, chain5}), false},
@@ -257,6 +266,8 @@ void test_ghz_layouts() {
         {"a chain of 12 and a slow star", chip_of(line, {chain12, {{1, 0, 2, 0, 2}, star5, slow}}, far_apart), false},
         {"a line with a dead end", dead_end, false},
         {"a line with a weak end", weak_end, false},
+        {"a line with a slow end", slow_end, false},
+        {"a slow line and a star of five", chip_of(line, {{chain5.like, chain5.couplers, slow}, {{1, 0, 2, 0, 2}, star5}}), false},
     };
     for (const Case& c : as_default) {
         const Chip chip = Chip::from_design(c.design);
@@ -277,12 +288,17 @@ void test_ghz_layouts() {
         if (c.sweep) CHECK(j["sweep_Q_dielectric"].size() == 3 && qe_test::rel_close(j["sweep_Q_dielectric"][2]["ghz_fidelity"].num(), f, 1e-12));
     }
 
+    // A line of nine whose middle coupler is dead: the default layout lies across it, qubits 0 to 4 do not.
+    qpuforge::ChipDesign dead_middle =
+        chip_of(line, {{{0, 1, 0, 1, 0, 1, 0, 1, 0}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {7, 8}}}});
+    dead_middle.couplings[4].C_fF = 0;
+
     // The report has a schedule without SWAPs:
     // - where only the trivial layout can be routed: the default starts at the centre of a star that has four qubits;
-    // - where the trivial layout needs no SWAP and the default does, also if its schedule is the longer one (slow couplers).
+    // - where the trivial layout needs no SWAP and the default does, or lies across a dead coupler.
     const std::vector<Case> without_swaps = {
         {"a line and a star of four", chip_of(line, {chain5, {{1, 0, 2, 0}, star4}}), true},
-        {"a slow line and a star of five", chip_of(line, {{chain5.like, chain5.couplers, slow}, {{1, 0, 2, 0, 2}, star5}}), false},
+        {"a line of nine with a dead middle", dead_middle, true},
     };
     for (const Case& c : without_swaps) {
         opt.sweep = c.sweep;
@@ -320,6 +336,34 @@ void test_ghz_layouts() {
         const bool failed = qe_test::throws([&] { j = run_report(scattered, opt); }, &msg);
         if (failed) CHECKF(qe_test::contains(msg, "disconnected"), "a scattered chain and a star of four: message '%s'", msg.c_str());
         else CHECKF(j["benchmarks"]["ghz"]["n_swaps"].num() <= 3, "a scattered chain and a star of four: %g SWAPs", j["benchmarks"]["ghz"]["n_swaps"].num());
+    }
+
+    // Only the trivial layout can be routed, and it needs 2 SWAPs and 7 qubits: qubit 4 is the far end of a chain of seven.
+    {
+        const Chip far_end = Chip::from_design(chip_of(line, {chain7, {{1, 0, 2, 0}, star4}}, {0, 1, 2, 3, 6, 4, 5, 7, 8, 9, 10}));
+        Json j;
+        const bool failed = qe_test::throws([&] { j = run_report(far_end, opt); }, &msg);
+        CHECKF(!failed && j["benchmarks"]["ghz"]["n_swaps"].num() <= 2, "a chain of seven and a star of four: %s", failed ? msg.c_str() : "more than 2 SWAPs");
+    }
+
+    // The default layout of this 3x3 grid crosses a dead coupler, where a CZ takes just under a millisecond. The trivial
+    // layout avoids it with 2 SWAPs.
+    {
+        qpuforge::ChipDesign grid = qpuforge::generate(qpuforge::GenSpec{});
+        grid.couplings[3].C_fF = 0;
+        const Json j = run_report(Chip::from_design(grid), opt);
+        CHECKF(j["benchmarks"]["ghz"]["duration_ns"].num() < 1e4, "a 3x3 grid with a dead coupler: a schedule of %.4g ns", j["benchmarks"]["ghz"]["duration_ns"].num());
+    }
+
+    // ghz_schedule takes circuits of other sizes too: a chain of eight where only the trivial layout can be routed.
+    {
+        const Piece chain8{{0, 1, 0, 1, 0, 1, 0, 1}, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}}};
+        const Chip chip8 = Chip::from_design(chip_of(line, {chain8, {{1, 0, 2, 0}, star4}}));
+        const DeviceModel dev8 = DeviceModel::build(chip8);
+        const Emulator emu8(chip8, dev8, NoiseSpec::from(chip8, dev8));
+        int swaps = -1;
+        const bool failed = qe_test::throws([&] { swaps = ghz_schedule(emu8, 8).prog.n_swaps; }, &msg);
+        CHECKF(!failed && swaps == 0, "GHZ-8 on a chain of eight beside a star of four: %d SWAPs, '%s'", swaps, failed ? msg.c_str() : "");
     }
 
     // No layout can be routed: the error is qpuforge's own, as from a direct compile.
@@ -436,6 +480,7 @@ void test_report_memory() {
     // Each point is an estimate only if it contains logical errors: without one, qpuforge states P_L = 0 with its floor
     // for the standard error (1e-6 / sqrt(shots)), and the fit over the two points loses a point.
     const double shots = j["benchmarks"]["memory"]["shots"].num();
+    CHECK(shots == 20000);   // docs/LIMITATIONS.md states it
     CHECKF(pts[0]["p_logical"].num() > 0 && pts[1]["p_logical"].num() > 0,
            "memory benchmark with %g shots: P_L %.4g +- %.2g at 1 round and %.4g +- %.2g at 3 rounds, a point without a logical error", shots,
            pts[0]["p_logical"].num(), pts[0]["sem"].num(), pts[1]["p_logical"].num(), pts[1]["sem"].num());
@@ -554,7 +599,7 @@ void test_report_is_the_librarys_results() {
     if (as.size() == 4) {
         CHECK(as[0].str() == "model-based estimate, not a measurement" && qe_test::contains(as[1].str(), "placeholders are skipped"));
         CHECK(as[2].str() == opt.q_range.reason && qe_test::contains(as[3].str(), "the full noise model and the same schedule") &&
-              qe_test::contains(as[3].str(), "need not rise with Q"));
+              qe_test::contains(as[3].str(), "not corrected and count as error") && qe_test::contains(as[3].str(), "need not rise with Q"));
     }
 }
 
@@ -578,6 +623,7 @@ void test_small_chip() {
     opt.ghz_trajectories = 50;
     const Json j = run_report(Chip::from_design(chip_of(line5(), {{{0, 1, 2}, {{0, 1}, {1, 2}}}})), opt);
     CHECK(j["benchmarks"]["ghz"]["n"].num() == 3 && j["sweep_Q_dielectric"].size() == 3);
+    CHECK(qe_test::contains(j["assumptions"][3].str(), "a GHZ state on 3 qubits"));
 }
 
 // Gate errors that the longest RB sequences do not resolve: the fit fails, and the report states no number for it.
@@ -707,8 +753,17 @@ void test_cli_failed_write() {
     int rc = cli("run --chip \"" + chip + "\" --bench ghz --out /dev/full", &err);
     CHECKF(rc == 1 && qe_test::contains(err, "cannot write"), "a report of %zu bytes that could not be written: exit code %d, message '%s'", out.size(), rc,
            err.c_str());
-    rc = cli("run --chip \"" + chip + "\" --bench ghz", &err, nullptr, "/dev/full");
-    CHECKF(rc == 1 && qe_test::contains(err, "cannot write"), "a report to a full standard output: exit code %d, message '%s'", rc, err.c_str());
+    for (const std::string& file : {chip, line5_file()}) {   // a small report and a larger one
+        rc = cli("run --chip \"" + file + "\" --bench ghz", &err, nullptr, "/dev/full");
+        CHECKF(rc == 1 && qe_test::contains(err, "cannot write"), "a report to a full standard output: exit code %d, message '%s'", rc, err.c_str());
+    }
+#ifndef _WIN32
+    // The first 4096 bytes can be written and the rest cannot, as on a disk that fills up: only a flush before the check sees it.
+    const std::string part = qe_test::tmp_path("cli_part.txt");
+    rc = std::system(("trap '' XFSZ; ulimit -f 8; \"" + std::string(QE_CLI) + "\" run --chip \"" + chip + "\" --bench ghz >\"" + part + "\" 2>/dev/null").c_str());
+    CHECKF(WIFEXITED(rc) && WEXITSTATUS(rc) == 1 && qe_test::slurp(part).size() == 4096, "a report cut off after %zu bytes: exit code %d",
+           qe_test::slurp(part).size(), WEXITSTATUS(rc));
+#endif
 }
 
 // A report that lacks a field makes qpuforge::Json throw where the test reads it. That is a failed check with its
